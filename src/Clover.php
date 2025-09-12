@@ -10,6 +10,9 @@ class Clover
     protected string $mid;                // Merchant ID
     protected string $baseUrl;            // URL base de Clover API
 
+    /**
+     * Constructor: carga credenciales y verifica que existan
+     */
     public function __construct()
     {
         // Inicializa la ruta del archivo de logs
@@ -27,25 +30,24 @@ class Clover
             throw new \RuntimeException("Ruta de log vacía");
         }
 
-        // === Cargar variables desde el archivo .env === //
-        $envFile = __DIR__ . '/.env';  // Busca el .env en la misma carpeta que Clover.php
+        // === Cargar variables desde .env === //
+        $envFile = dirname(__DIR__) . '/.env';  // Busca el .env en la misma carpeta que Clover.php
         if (!file_exists($envFile)) {
             throw new \RuntimeException(".env no encontrado en $envFile");
         }
 
-        // Procesa cada línea del archivo .env
         foreach (file($envFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
             if ($line && $line[0] !== '#') { // Ignora comentarios y líneas vacías
                 putenv(trim($line));
             }
         }
 
-        // === Leer credenciales desde las variables de entorno === //
-        $this->token   = getenv('CLOVER_TOKEN') ?: null;
-        $this->mid     = getenv('CLOVER_MID') ?: null;
+        // === Leer credenciales desde variables de entorno === //
+        $this->token   = getenv('CLOVER_TOKEN');
+        $this->mid     = getenv('CLOVER_MID');
         $this->baseUrl = getenv('CLOVER_BASE_URL') ?: 'https://apisandbox.dev.clover.com/v3/merchants';
 
-        // === Validar que los valores requeridos existan === //
+        // === Validar credenciales === //
         if (empty($this->token)) {
             throw new \RuntimeException("CLOVER_TOKEN no definido en .env");
         }
@@ -62,18 +64,13 @@ class Clover
      */
     private static function initLogPath() {
         if (strpos(__DIR__, '/var/www/integracionClover') === 0) {
-            // Entorno producción
             self::$logFile = '/var/www/integracionClover/logs/clover.log';
         } else {
-            // Entorno local
             self::$logFile = __DIR__ . '/../logs/clover.log';
         }
 
-        // Crear carpeta logs si no existe
         $dir = dirname(self::$logFile);
-        if (!is_dir($dir)) {
-            mkdir($dir, 0777, true);
-        }
+        if (!is_dir($dir)) mkdir($dir, 0777, true);
     }
 
     /**

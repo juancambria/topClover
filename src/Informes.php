@@ -1,116 +1,223 @@
 <?php
 
 namespace ProyectoClover\Modulos;
+use GuzzleHttp\Client;
 
 class Informes extends Clover
 {
-    /**
-     * Verifica que las credenciales estén cargadas antes de hacer una petición.
-     * Si falta alguna, lanza una excepción.
-     */
-    private function checkCredenciales(): void
+
+
+    
+    private function obtenerPuntoDeVenta(array $employeeData): ?string
     {
-        if (empty($this->token)) {
-            throw new \RuntimeException("CLOVER_TOKEN no cargado, verifique su archivo .env");
+        $employee = $employeeData['nickname'] 
+                ?? ($employeeData['name'] ?? ($employeeData['id'] ?? null));
+
+        if (!$employee) {
+            return null;
         }
-        if (empty($this->mid)) {
-            throw new \RuntimeException("CLOVER_MID no cargado, verifique su archivo .env");
+
+        $employee = str_pad($employee, 4, "0", STR_PAD_LEFT);
+        $suc  = substr($employee, 0, 2);
+        $caja = substr($employee, 2, 2);
+
+        $host = "super-imperio.com.ar";
+        $dbname = "login";
+        $user = "soporte";
+        $pass = "soportedesarrollo975";
+ 
+        // Conexión MySQL
+        $mysqli = new \mysqli($host, $user, $pass, $dbname);
+
+        if ($mysqli->connect_errno) {
+            self::logMessage("Error conectando a BD: " . $mysqli->connect_error);
+            return null;
         }
-        if (empty($this->baseUrl)) {
-            throw new \RuntimeException("CLOVER_BASE_URL no cargado, verifique su archivo .env");
+
+        $sql = "SELECT pto_vta 
+                FROM pv_comanderas 
+                WHERE suc = ? AND caja = ? AND tipo = 'C' 
+                LIMIT 1";
+
+        $stmt = $mysqli->prepare($sql);
+
+        if (!$stmt) {
+            self::logMessage("Error preparando consulta: " . $mysqli->error);
+            $mysqli->close();
+            return null;
         }
+
+        $stmt->bind_param("ss", $suc, $caja);
+        $stmt->execute();
+        $stmt->bind_result($pto_vta);
+        $stmt->fetch();
+
+        $stmt->close();
+        $mysqli->close();
+
+        return $pto_vta ?? null;
     }
 
-    /**
-     * Función de prueba para traer datos del comercio usando el MID
-     */
-    public function PedirMID(): array
+
+    public function ObtenerResumenOrdenes(?string $fecha = null): array
     {
-        // Chequeamos que existan las credenciales antes de hacer la llamada
-        $this->checkCredenciales();
+        try {
+            $fechaObj = $fecha 
+                ? new \DateTimeImmutable($fecha, new \DateTimeZone('UTC'))
+                : new \DateTimeImmutable('today', new \DateTimeZone('UTC')); //Cambiar a yesterday
 
-        $url = "{$this->baseUrl}/{$this->mid}";
-        self::logMessage("Solicitando info del comercio a $url");
+            $startMs = $fechaObj->setTime(0,0,0)->getTimestamp() * 1000;
+            $endMs   = $fechaObj->setTime(23,59,59)->getTimestamp() * 1000;
 
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_HTTPHEADER => [
-                "accept: application/json",
-                "authorization: Bearer {$this->token}",
-            ],
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 30,
-        ]);
+            self::logMessage("Buscando órdenes de " . $fechaObj->format('Y-m-d'));
 
-        $resp = curl_exec($ch);
-        $httpcode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
+            $expand = rawurlencode("employee,payments,payments.cardTransaction,payments.device");
+            $url = "{$this->baseUrl}/{$this->mid}/orders?createdTimeStart={$startMs}&createdTimeEnd={$endMs}&limit=100&expand={$expand}";
 
-        if ($httpcode !== 200) {
-            self::logMessage("Error HTTP $httpcode: $resp");
-            echo "Error HTTP $httpcode\n";
+            $client = new Client();
+            $response = $client->request('GET', $url, [
+                'headers' => [
+                    'accept' => 'application/json',
+                    'authorization' => "Bearer {$this->token}",
+                ],
+                'timeout' => 30,
+            ]);
+
+            $data = json_decode($response->getBody()->getContents(), true);
+            // var_dump($data);
+            // die();
+            $ordenes = $data['elements'] ?? [];
+
+            $resultado = [];
+            foreach ($ordenes as $orden) {
+                $ordenTimestamp = (int)($orden['createdTime'] / 1000);
+
+                if ($ordenTimestamp >= ($startMs / 1000) && $ordenTimestamp <= ($endMs / 1000) && empty($orden['testMode'])) {
+
+                    $estado = '.err';
+                    if (!empty($orden['payments']['elements'])) {
+                        foreach ($orden['payments']['elements'] as $pago) {
+                            if (($pago['result'] ?? '') === 'SUCCESS') {
+                                $estado = '.ok';
+                                break;
+                            }
+                        }
+                    }
+
+                    $employeeData = $orden['employee'] ?? [];
+                    $puntoDeVenta = $this->obtenerPuntoDeVenta($employeeData);
+
+                    $employee = $employeeData['nickname'] ?? ($employeeData['name'] ?? ($employeeData['id'] ?? null));
+
+                    $fechaOrden = new \DateTimeImmutable('@' . $ordenTimestamp);
+                    $dia  = $fechaOrden->format('d') ?: null;
+                    $mes  = $fechaOrden->format('m') ?: null;
+                    $hora = $fechaOrden->format('His') ?: null;
+
+                    $resultado[] = [
+                        'id'       => $orden['id'] ?? null,        
+                        'empleado' => $employee,
+                        'puntoDeVenta' => $puntoDeVenta,
+                        'dia'      => $dia,
+                        'mes'      => $mes,
+                        'hora'     => $hora,
+                        'timestamp'=> $ordenTimestamp,
+                        'estado'   => $estado,
+                    ];
+                }
+            }
+
+            return $resultado;
+
+        } catch (\Exception $e) {
+            self::logMessage("Error en ObtenerResumenOrdenes: " . $e->getMessage());
             return [];
         }
-
-        $data = json_decode($resp, true);
-        return $data ?: [];
     }
 
-    // /**
-    //  * Traer todos los pagos de un día completo (fecha en formato Y-m-d)
-    //  */
-    // public function PideTodoPorDia(string $fecha): array
-    // {
-    //     // Chequeamos credenciales
-    //     $this->checkCredenciales();
+    public function ObtenerDetallesOrden(string $orderId): array
+    {
+        try {
+            $expand = rawurlencode("payments,payments.cardTransaction,payments.device,employee");
+            $url = "{$this->baseUrl}/{$this->mid}/orders/{$orderId}?expand={$expand}";
 
-    //     $dia = new \DateTimeImmutable($fecha);
-    //     $startMs = $dia->getTimestamp() * 1000;
-    //     $endMs   = $dia->modify('+1 day')->getTimestamp() * 1000;
+            $client = new Client();
+            $response = $client->request('GET', $url, [
+                'headers' => [
+                    'accept' => 'application/json',
+                    'authorization' => "Bearer {$this->token}",
+                ],
+                'timeout' => 30,
+            ]);
 
-    //     return $this->Pedir($startMs, $endMs);
-    // }
+            $data = json_decode($response->getBody()->getContents(), true);
+            if (empty($data)) return [];
 
-    // /**
-    //  * Traer todos los pagos de una orden específica
-    //  */
-    // public function PideTodoDeUnaOrden(string $orderId): array
-    // {
-    //     // Chequeamos credenciales
-    //     $this->checkCredenciales();
+            $fecha = isset($data['createdTime']) 
+                ? new \DateTimeImmutable('@' . (int)($data['createdTime'] / 1000))
+                : null;
 
-    //     $url = "{$this->baseUrl}/{$this->mid}/orders/{$orderId}/payments";
-    //     self::logMessage("Buscando pagos de la orden {$orderId}");
+            $dia  = $fecha ? $fecha->format('d') : null;
+            $mes  = $fecha ? $fecha->format('m') : null;
+            $año  = $fecha ? $fecha->format('Y') : null;
+            $hora = $fecha ? $fecha->format('His') : null;
 
-    //     $ch = curl_init($url);
-    //     curl_setopt_array($ch, [
-    //         CURLOPT_HTTPHEADER => [
-    //             "accept: application/json",
-    //             "authorization: Bearer {$this->token}",
-    //         ],
-    //         CURLOPT_RETURNTRANSFER => true,
-    //         CURLOPT_TIMEOUT => 30,
-    //     ]);
+            $employeeData = $data['employee'] ?? [];
+            $puntoDeVenta = $this->obtenerPuntoDeVenta($employeeData);
 
-    //     $resp = curl_exec($ch);
-    //     if ($resp === false) {
-    //         self::logMessage("cURL error: " . curl_error($ch));
-    //         return [];
-    //     }
+            // Todos los campos empiezan como null
+            $tipoTarjeta   = null;
+            $nombreTarjeta = null;
+            $terminal      = null;
+            $lote          = null;
+            $cuotas        = null;
 
-    //     $code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    //     curl_close($ch);
+            if (!empty($data['payments']['elements'])) {
+                $pago = $data['payments']['elements'][0];
 
-    //     if ($code < 200 || $code >= 300) {
-    //         self::logMessage("HTTP {$code}: {$resp}");
-    //         return [];
-    //     }
+                $typeCard = strtoupper($pago['cardTransaction']['extra']['func']?? '');
+                $tipoTarjeta = ($typeCard === 'DEBIT') ? 'D' : (($typeCard === 'CREDIT') ? 'C' : null);
 
-    //     $json = json_decode($resp, true);
-    //     $pagos = $json['elements'] ?? [];
+                $nombreTarjeta = $pago['cardTransaction']['cardType'] 
+                              ?? $pago['tender']['label'] 
+                              ?? null;
+                if ($nombreTarjeta) {
+                    $nombreTarjeta = substr($nombreTarjeta, 0, 20);
+                }
 
-    //     self::logMessage("Pagos encontrados en orden {$orderId}: " . count($pagos));
+                $terminal = $pago['device']['name'] 
+                         ?? $pago['device']['id'] 
+                         ?? null;
+                if ($terminal) {
+                    $terminal = substr($terminal, 0, 10);
+                }
 
-    //     return $pagos;
-    // }
+                $lote = $pago['transactionInfo']['batchNumber'] ?? null;
+
+                $cuotas = $pago['transactionInfo']['installmentsQuantity'] ?? null;
+                if ($cuotas !== null && (int)$cuotas <= 0) {
+                    $cuotas = 1;
+                }
+            }
+
+            return [
+                'idVenta'       => $data['id'] ?? null,
+                'puntoDeVenta'  => $puntoDeVenta,
+                'total'         => isset($data['total']) ? $data['total'] / 100 : null,
+                'dia'           => $dia,
+                'mes'           => $mes,
+                'año'           => $año,
+                'hora'          => $hora,
+                'tipoTarjeta'   => $tipoTarjeta,
+                'nombreTarjeta' => $nombreTarjeta,
+                'terminal'      => $terminal,
+                'lote'          => $lote,
+                'cuotas'        => $cuotas,
+            ];
+
+        } catch (\Exception $e) {
+            self::logMessage("Error en ObtenerDetallesOrden: " . $e->getMessage());
+            return [];
+        }
+    }
 }
