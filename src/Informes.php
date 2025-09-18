@@ -21,21 +21,27 @@ class Informes extends Clover
         $pass = "soportedesarrollo975";
 
         $mysqli = new \mysqli($host, $user, $pass, $dbname);
-
         if ($mysqli->connect_errno) {
             self::logMessage("Error conectando a BD: " . $mysqli->connect_error);
             return;
         }
 
-        $sql = "SELECT suc, caja, pto_vta
-                FROM pv_comanderas 
-                WHERE tipo = 'C'";
-        $result = $mysqli->query($sql);
+        $sql = "SELECT c.suc, c.caja, c.pto_vta, t.terminal
+                FROM pv_comanderas c
+                INNER JOIN terminales_posnet t
+                  ON c.suc = t.sucursal AND c.caja = t.caja
+                WHERE c.tipo = 'C'";
 
+        $result = $mysqli->query($sql);
         if ($result) {
             while ($row = $result->fetch_assoc()) {
-                $nickname = str_pad($row['suc'] . $row['caja'], 4, "0", STR_PAD_LEFT);
-                $this->puntosDeVenta[$nickname] = $row['pto_vta'];
+                $nickname = str_pad((string)($row['suc'] . $row['caja']), 4, "0", STR_PAD_LEFT);
+                $this->puntosDeVenta[$nickname] = [
+                    'pto_vta'  => $row['pto_vta'],
+                    'sucursal' => $row['suc'],
+                    'caja'     => $row['caja'],
+                    'terminal' => $row['terminal'],
+                ];
             }
             $result->free();
         } else {
@@ -45,15 +51,62 @@ class Informes extends Clover
         $mysqli->close();
     }
 
-    private function obtenerPuntoDeVenta(array $employeeData): ?string
+    private function obtenerPuntoDeVenta(array $employeeData): ?array
     {
-        $employee = $employeeData['nickname'] 
-            ?? ($employeeData['name'] ?? ($employeeData['id'] ?? null));
+        $employee = (string) ($employeeData['nickname'] 
+            ?? ($employeeData['name'] ?? ($employeeData['id'] ?? null)));
 
         if (!$employee) return null;
+
         $employee = str_pad($employee, 4, "0", STR_PAD_LEFT);
 
-        return $this->puntosDeVenta[$employee] ?? null;
+        // Busco en la caché primero
+        if (isset($this->puntosDeVenta[$employee])) {
+            return $this->puntosDeVenta[$employee];
+        }
+
+        // Fallback: consulta directa a BD
+        $suc  = substr($employee, 0, 2);
+        $caja = substr($employee, 2, 2);
+
+        $host = "super-imperio.com.ar";
+        $dbname = "login";
+        $user = "soporte";
+        $pass = "soportedesarrollo975";
+
+        $mysqli = new \mysqli($host, $user, $pass, $dbname);
+        if ($mysqli->connect_errno) {
+            self::logMessage("Error conectando a BD en fallback: " . $mysqli->connect_error);
+            return null;
+        }
+
+        $stmt = $mysqli->prepare("SELECT pto_vta FROM pv_comanderas WHERE suc=? AND caja=? AND tipo='C' LIMIT 1");
+        if (!$stmt) {
+            self::logMessage("Error preparando consulta fallback: " . $mysqli->error);
+            $mysqli->close();
+            return null;
+        }
+
+        $stmt->bind_param("ss", $suc, $caja);
+        $stmt->execute();
+        $stmt->bind_result($pto_vta);
+        $stmt->fetch();
+        $stmt->close();
+        $mysqli->close();
+
+        if ($pto_vta) {
+            // agrego a la caché para futuras consultas
+            $this->puntosDeVenta[$employee] = [
+                'pto_vta'  => $pto_vta,
+                'sucursal' => $suc,
+                'caja'     => $caja,
+                'terminal' => null
+            ];
+            return $this->puntosDeVenta[$employee];
+        }
+
+        self::logMessage("No se encontró PV ni en caché ni en DB para nickname: $employee");
+        return null;
     }
 
     public function ObtenerResumenOrdenes(?string $fecha = null): array
@@ -68,7 +121,7 @@ class Informes extends Clover
 
             self::logMessage("Buscando órdenes de " . $fechaObj->format('Y-m-d'));
 
-            $expand = rawurlencode("employee,payments,payments.cardTransaction,payments.device,payments.refunds");
+            $expand = rawurlencode("employee,payments,payments.cardTransaction,payments.device");
             $url = "{$this->baseUrl}/{$this->mid}/orders?createdTimeStart={$startMs}&createdTimeEnd={$endMs}&limit=100&expand={$expand}";
 
             $client = new Client();
@@ -99,7 +152,7 @@ class Informes extends Clover
                     }
 
                     $employeeData = $orden['employee'] ?? [];
-                    $puntoDeVenta = $this->obtenerPuntoDeVenta($employeeData);
+                    $pvInfo = $this->obtenerPuntoDeVenta($employeeData);
 
                     $employee = $employeeData['nickname'] ?? ($employeeData['name'] ?? ($employeeData['id'] ?? null));
 
@@ -108,27 +161,20 @@ class Informes extends Clover
                     $mes  = $fechaOrden->format('m') ?: null;
                     $hora = $fechaOrden->format('His') ?: null;
 
-                    // refunds asociados al primer pago (si existe)
-                    $refunds = [];
-                    if (!empty($orden['payments']['elements'][0]['refunds']['elements'])) {
-                        foreach ($orden['payments']['elements'][0]['refunds']['elements'] as $r) {
-                            $refunds[] = [
-                                'id'     => $r['id'] ?? null,
-                                'amount' => $r['amount'] ?? 0
-                            ];
-                        }
-                    }
-
                     $resultado[] = [
-                        'id'           => $orden['id'] ?? null,        
-                        'empleado'     => $employee,
-                        'puntoDeVenta' => $puntoDeVenta,
-                        'dia'          => $dia,
-                        'mes'          => $mes,
-                        'hora'         => $hora,
-                        'timestamp'    => $ordenTimestamp,
-                        'estado'       => $estado,
-                        'refunds'      => $refunds
+                        'id'       => $orden['id'] ?? null,        
+                        'empleado' => $employee,
+                        'puntoDeVenta' => $pvInfo['pto_vta'] ?? null,
+                        'sucursal' => $pvInfo['sucursal'] ?? null,
+                        'caja'     => $pvInfo['caja'] ?? null,
+                        'terminal' => $pvInfo['terminal'] ?? null,
+                        'dia'      => $dia,
+                        'mes'      => $mes,
+                        'hora'     => $hora,
+                        'timestamp'=> $ordenTimestamp,
+                        'estado'   => $estado,
+                        'total'    => $orden['total'] ?? 0, 
+                        'refunds'  => $orden['payments']['elements'][0]['refunds']['elements'] ?? []
                     ];
                 }
             }
@@ -144,7 +190,7 @@ class Informes extends Clover
     public function ObtenerDetallesOrden(string $orderId): array
     {
         try {
-            $expand = rawurlencode("payments,payments.cardTransaction,payments.device,payments.refunds,employee");
+            $expand = rawurlencode("payments,payments.cardTransaction,payments.device,employee");
             $url = "{$this->baseUrl}/{$this->mid}/orders/{$orderId}?expand={$expand}";
 
             $client = new Client();
@@ -169,11 +215,11 @@ class Informes extends Clover
             $hora = $fecha ? $fecha->format('His') : null;
 
             $employeeData = $data['employee'] ?? [];
-            $puntoDeVenta = $this->obtenerPuntoDeVenta($employeeData);
+            $pvInfo = $this->obtenerPuntoDeVenta($employeeData);
 
             $tipoTarjeta   = null;
             $nombreTarjeta = null;
-            $terminal      = null;
+            $terminal      = $pvInfo['terminal'] ?? null;
             $lote          = null;
             $cuotas        = null;
 
@@ -188,11 +234,6 @@ class Informes extends Clover
                               ?? null;
                 if ($nombreTarjeta) $nombreTarjeta = substr($nombreTarjeta, 0, 20);
 
-                $terminal = $pago['device']['name'] 
-                         ?? $pago['device']['id'] 
-                         ?? null;
-                if ($terminal) $terminal = substr($terminal, 0, 10);
-
                 $lote = $pago['transactionInfo']['batchNumber'] ?? null;
 
                 $cuotas = $pago['transactionInfo']['installmentsQuantity'] ?? null;
@@ -200,23 +241,15 @@ class Informes extends Clover
             }
 
             $total = isset($data['total']) 
-                ? str_pad(number_format($data['total'] / 100, 2, '', ''), 12, "0", STR_PAD_LEFT) 
-                : str_pad('0', 12, "0", STR_PAD_LEFT);
-
-            // refunds asociados
-            $refunds = [];
-            if (!empty($data['payments']['elements'][0]['refunds']['elements'])) {
-                foreach ($data['payments']['elements'][0]['refunds']['elements'] as $r) {
-                    $refunds[] = [
-                        'id'     => $r['id'] ?? null,
-                        'amount' => $r['amount'] ?? 0
-                    ];
-                }
-            }
+                ? str_pad(number_format($data['total'] / 100, 2, '', ''), 10, "0", STR_PAD_LEFT) 
+                : str_pad('0', 10, "0", STR_PAD_LEFT);
 
             return [
                 'idVenta'       => $data['id'] ?? null,
-                'puntoDeVenta'  => $puntoDeVenta,
+                'puntoDeVenta'  => $pvInfo['pto_vta'] ?? null,
+                'sucursal'      => $pvInfo['sucursal'] ?? null,
+                'caja'          => $pvInfo['caja'] ?? null,
+                'terminal'      => $terminal,
                 'total'         => $total,
                 'dia'           => $dia,
                 'mes'           => $mes,
@@ -224,10 +257,9 @@ class Informes extends Clover
                 'hora'          => $hora,
                 'tipoTarjeta'   => $tipoTarjeta,
                 'nombreTarjeta' => $nombreTarjeta,
-                'terminal'      => $terminal,
                 'lote'          => $lote,
                 'cuotas'        => $cuotas,
-                'refunds'       => $refunds
+                'refunds'       => $data['payments']['elements'][0]['refunds']['elements'] ?? []
             ];
 
         } catch (\Exception $e) {
