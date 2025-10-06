@@ -1,18 +1,21 @@
 <?php
 
 namespace ProyectoClover\Modulos;
-use GuzzleHttp\Client;
 
 class Informes extends Clover
 {
-    private array $puntosDeVenta = [];
+
+
+    // Array donde guardamos los resúmenes definitivos para evitar duplicados
+    private array $ResumenesDefinitivos = [];
 
     public function __construct()
     {
         parent::__construct();
-        $this->cargarPuntosDeVenta();
+        $this->cargarPuntosDeVenta(); // cargamos todos los puntos de venta al iniciar
     }
 
+    // Carga los PV desde la base de datos
     private function cargarPuntosDeVenta(): void
     {
         $host = "super-imperio.com.ar";
@@ -51,220 +54,519 @@ class Informes extends Clover
         $mysqli->close();
     }
 
-    private function obtenerPuntoDeVenta(array $employeeData): ?array
+    
+
+    /**
+     * armaKey
+     * Función para armar la "key" de cada tarjeta.
+     * Básicamente toma el nombre de la tarjeta y lo convierte en un número de referencia
+     * según las reglas definidas en el array $entidades.
+     *
+     * La dejo pública y estática para que puedas llamarla desde cualquier parte.
+     */
+    public static function armaKey($entidad, $tipo, $cuotas, $lote, $comercio)
     {
-        $employee = (string) ($employeeData['nickname'] 
-            ?? ($employeeData['name'] ?? ($employeeData['id'] ?? null)));
+        $entidades = [
+            "AMEX" => 1170, "AX QR MODO" => 1170, "CA QR MODO" => 1081, "CABAL" => 1081,
+            "CBESA-MAST" => 1481, "BE QR MODO" => 1481, "JERARQUICOS" => 1580, "DM QR MODO" => 1041,
+            "MA QR MODO" => 1041, "MAESTRO" => 1041, "MASTERCARD" => 1041, "MC QR MODO" => 1041,
+            "MC QR CDNI" => 1041, "V3 QR CDNI" => 1091, "MC DEBIT" => 1041, "NARANJA" => 1421,
+            "NATIVA MC" => 1520, "NC QR MODO" => 1520, "PLATINO" => 1021, "PLATINO VM" => 1021,
+            "V1 QR MODO" => 1091, "V3 QR MODO" => 1091, "VISA DEBITO" => 1091, "VISA" => 1091,
+            "TARJ. LOCAL" => 1610, "LA ZONAL" => 1510, "DINERS" => 1030, "V1 QR CDNI" => 1091,
+            "MC QR APP T" => 1530, "TN QR MODO" => 1421, "PCT QR MODO" => 1530, "PCT QR CDNI" => 1530,
+            "PCT QR MERC" => 1530, "PCT QR PERS" => 1530, "PCT QR NARA" => 1530, "PCT QR" => 1530,
+            "PCT QR PREX" => 1530, "PCT QR UALA" => 1530, "PCT QR AGIL" => 1530, "PCT QR CLAR" => 1530,
+        ];
 
-        if (!$employee) return null;
+        if (!isset($entidades[$entidad])) return "999999";
 
-        $employee = str_pad($employee, 4, "0", STR_PAD_LEFT);
+        $clave = intval(substr($entidades[$entidad], 0, 3));
+        $flag  = intval(substr($entidades[$entidad], -1, 1));
 
-        // Busco en la caché primero
-        if (isset($this->puntosDeVenta[$employee])) {
-            return $this->puntosDeVenta[$employee];
+        $key = $clave . "0";
+
+        // Reglas específicas por clave
+        if ($flag === 1) {
+            switch ($clave) {
+                case 148:
+                    $key = substr($key,0,-1) . (intval($cuotas) === 1 ? "1" : (intval($cuotas) === 4 ? "3" : "2"));
+                    break;
+                case 104:
+                    if (in_array($entidad, ["MAESTRO","MA QR MODO"])) $key = substr($key,0,-1)."1";
+                    if (in_array($entidad, ["MC DEBIT","DM QR MODO"])) $key = substr($key,0,-1)."3";
+                    if (in_array($entidad, ["MASTERCARD","MC QR MODO"])) $key = substr($key,0,-1).(intval($cuotas)===1?"1":"2");
+                    break;
+                case 142:
+                    $key = substr($key,0,-1) . (intval($cuotas)===1?"1":(intval($cuotas)===11?"2":"3"));
+                    break;
+                case 109:
+                    $key = substr($key,0,-1) . (intval($cuotas)===1?"1":"2");
+                    break;
+                case 102:
+                    if ($comercio == 55000158) $key = substr($key,0,-4)."1960";
+                    break;
+            }
         }
 
-        // Fallback: consulta directa a BD
-        $suc  = substr($employee, 0, 2);
-        $caja = substr($employee, 2, 2);
-
-        $host = "super-imperio.com.ar";
-        $dbname = "login";
-        $user = "soporte";
-        $pass = "soportedesarrollo975";
-
-        $mysqli = new \mysqli($host, $user, $pass, $dbname);
-        if ($mysqli->connect_errno) {
-            self::logMessage("Error conectando a BD en fallback: " . $mysqli->connect_error);
-            return null;
-        }
-
-        $stmt = $mysqli->prepare("SELECT pto_vta FROM pv_comanderas WHERE suc=? AND caja=? AND tipo='C' LIMIT 1");
-        if (!$stmt) {
-            self::logMessage("Error preparando consulta fallback: " . $mysqli->error);
-            $mysqli->close();
-            return null;
-        }
-
-        $stmt->bind_param("ss", $suc, $caja);
-        $stmt->execute();
-        $stmt->bind_result($pto_vta);
-        $stmt->fetch();
-        $stmt->close();
-        $mysqli->close();
-
-        if ($pto_vta) {
-            // agrego a la caché para futuras consultas
-            $this->puntosDeVenta[$employee] = [
-                'pto_vta'  => $pto_vta,
-                'sucursal' => $suc,
-                'caja'     => $caja,
-                'terminal' => null
-            ];
-            return $this->puntosDeVenta[$employee];
-        }
-
-        self::logMessage("No se encontró PV ni en caché ni en DB para nickname: $employee");
-        return null;
+        $key .= sprintf('%03d', $lote);
+        return $key;
     }
 
-    public function ObtenerResumenOrdenes(?string $fecha = null): array
+    /**
+     * generarArchivosResumen
+     * Toma el array de órdenes resumidas (lo que devuelve ObtenerResumenOrdenes),
+     * hace las consultas a ObtenerDetallesOrden, aplica validaciones y genera los archivos:
+     * - resumen_ordenes.txt
+     * - resumen_detalle_ordenes.txt
+     * - errores_graves.txt
+     * - errores_leves.txt
+     * - resumen_tarjetas.txt
+     *
+     * Mantiene la lógica original, y escribe los archivos en la raíz del proyecto
+     * (misma ubicación donde antes lo hacía procesa.php). Para eso uso dirname(__DIR__).
+     *
+     * NOTA: este método escribe los archivos directamente.
+     */
+    public function generarArchivosResumen(array $ordenes): void
     {
-        try {
-            $fechaObj = $fecha 
-                ? new \DateTimeImmutable($fecha, new \DateTimeZone('UTC'))
-                : new \DateTimeImmutable('yesterday', new \DateTimeZone('UTC'));
+        if (empty($ordenes)) {
+            return;
+        }
 
-            $startMs = $fechaObj->setTime(0,0,0)->getTimestamp() * 1000;
-            $endMs   = $fechaObj->setTime(23,59,59)->getTimestamp() * 1000;
+        // Ordenar por timestamp
+        usort($ordenes, fn($a, $b) => $a['timestamp'] <=> $b['timestamp']);
 
-            self::logMessage("Buscando órdenes de " . $fechaObj->format('Y-m-d'));
+        $lineasResumen   = [];
+        $lineasDetalle   = [];
+        $erroresGraves   = [];
+        $erroresLeves    = [];
+        $resumenTarjetas = [];
 
-            $expand = rawurlencode("employee,payments,payments.cardTransaction,payments.device");
-            $url = "{$this->baseUrl}/{$this->mid}/orders?createdTimeStart={$startMs}&createdTimeEnd={$endMs}&limit=100&expand={$expand}";
+        foreach ($ordenes as $orden) {
+            if (empty($orden['id'])) continue;
 
-            $client = new Client();
-            $response = $client->request('GET', $url, [
-                'headers' => [
-                    'accept' => 'application/json',
-                    'authorization' => "Bearer {$this->token}",
-                ],
-                'timeout' => 30,
-            ]);
+            // primero traemos los detalles completos
+            $detalles = $this->ObtenerDetallesOrden($orden['id']);
+            if (empty($detalles)) continue;
 
-            $data = json_decode($response->getBody()->getContents(), true);
-            $ordenes = $data['elements'] ?? [];
-
-            $resultado = [];
-            foreach ($ordenes as $orden) {
-                $ordenTimestamp = (int)($orden['createdTime'] / 1000);
-
-                if ($ordenTimestamp >= ($startMs / 1000) && $ordenTimestamp <= ($endMs / 1000) && empty($orden['testMode'])) {
-                    $estado = '.err';
-                    if (!empty($orden['payments']['elements'])) {
-                        foreach ($orden['payments']['elements'] as $pago) {
-                            if (($pago['result'] ?? '') === 'SUCCESS') {
-                                $estado = '.ok';
-                                break;
-                            }
-                        }
-                    }
-
-                    $employeeData = $orden['employee'] ?? [];
-                    $pvInfo = $this->obtenerPuntoDeVenta($employeeData);
-
-                    $employee = $employeeData['nickname'] ?? ($employeeData['name'] ?? ($employeeData['id'] ?? null));
-
-                    $fechaOrden = new \DateTimeImmutable('@' . $ordenTimestamp);
-                    $dia  = $fechaOrden->format('d') ?: null;
-                    $mes  = $fechaOrden->format('m') ?: null;
-                    $hora = $fechaOrden->format('His') ?: null;
-
-                    $resultado[] = [
-                        'id'       => $orden['id'] ?? null,        
-                        'empleado' => $employee,
-                        'puntoDeVenta' => $pvInfo['pto_vta'] ?? null,
-                        'sucursal' => $pvInfo['sucursal'] ?? null,
-                        'caja'     => $pvInfo['caja'] ?? null,
-                        'terminal' => $pvInfo['terminal'] ?? null,
-                        'dia'      => $dia,
-                        'mes'      => $mes,
-                        'hora'     => $hora,
-                        'timestamp'=> $ordenTimestamp,
-                        'estado'   => $estado,
-                        'total'    => $orden['total'] ?? 0, 
-                        'refunds'  => $orden['payments']['elements'][0]['refunds']['elements'] ?? []
-                    ];
-                }
+            // ahora sí chequeamos refund total
+            if ($this->ordenRefundTotal($detalles)) {
+                continue; // ignoramos orden con refund total
             }
 
-            return $resultado;
+            $this->lineaResumenDefinitiva($orden, $detalles);
 
-        } catch (\Exception $e) {
-            self::logMessage("Error en ObtenerResumenOrdenes: " . $e->getMessage());
-            return [];
+
+            $this->procesarDetallesOrden(
+                $detalles,
+                $lineasDetalle,
+                $erroresGraves,
+                $erroresLeves,
+                $resumenTarjetas
+            );
+        }
+
+        $ventasOk = [];
+        foreach ($lineasDetalle as $linea) {
+            // extraemos idVenta del final de la línea (asumiendo que lo tenés al final)
+            if (preg_match('/(\d+)$/', $linea, $matches)) {
+                $ventasOk[] = $matches[1];
+            }
+        }
+
+        // actualizar estado en $ordenes
+        foreach ($ordenes as &$orden) {
+            $idVenta = $orden['id'] ?? null;
+            if ($idVenta && in_array($idVenta, $ventasOk, true)) {
+                $orden['estado'] = '.ok';
+            } else {
+                $orden['estado'] = '.err';
+            }
+        }
+        unset($orden);
+
+        $this->guardarArchivos($lineasResumen, $lineasDetalle, $erroresGraves, $erroresLeves, $resumenTarjetas);
+    }
+
+    /* ================= FUNCIONES AUXILIARES ================= */
+
+    private function ordenRefundTotal(array $orden): bool
+    {
+        $ventaAmount = (int) ($orden['total'] ?? 0);
+        $refundTotal = 0;
+
+        if (!empty($orden['refunds']['elements'])) {
+            foreach ($orden['refunds']['elements'] as $refund) {
+                $refundTotal += (int) ($refund['amount'] ?? 0);
+            }
+        }
+
+        // ignorar si el total de refunds es exactamente igual al total de la venta
+        if ($refundTotal === $ventaAmount) {
+            return true;
+        }
+
+        return false;
+    }
+
+    private function generarLineaResumen(array $orden, array $errores = []): string
+    {
+        $pv  = str_pad($orden['puntoDeVenta'] ?? '', 4, "0", STR_PAD_LEFT);
+        $dia = $orden['dia'] ?? '';
+        $mes = $orden['mes'] ?? '';
+
+        // si hay errores, .err, si no .ok
+        $estado = (!empty($errores['pv']) || !empty($errores['clover'])) ? '.err' : '.ok';
+
+        return "{$pv}{$dia}{$mes}{$estado}";
+    }
+
+
+    private function procesarDetallesOrden(
+        array $detalles,
+        array &$lineasDetalle,
+        array &$erroresGraves,
+        array &$erroresLeves,
+        array &$resumenTarjetas
+    ): void {
+        $refundTotal = array_sum(array_column($detalles['refunds'] ?? [], 'amount'));
+
+        $totalVenta = (int)($detalles['total'] ?? 0);
+
+        // Solo procesar si no es refund total
+        if ($refundTotal < $totalVenta) {
+            $lineaBase = $this->construirLineaBase($detalles);
+            $errores   = $this->validarCampos($detalles);
+            $detalleErro = $this->anexarErroresLinea($lineaBase, $errores);
+
+            if ($this->esErrorGrave($errores)) {
+                $erroresGraves[] = $detalleErro;
+            } elseif (!empty($errores['pv']) || !empty($errores['clover'])) {
+                $erroresLeves[] = $detalleErro;
+            } else {
+                $lineasDetalle[] = $lineaBase;
+            }
+
+            $this->procesarRefunds($detalles, $erroresLeves);  // registro de devoluciones
+        }
+
+        // Cashback siempre que exista, aunque haya refund parcial
+        $this->procesarCashback($detalles, $lineasDetalle);
+
+        // Resumen tarjetas (si no es refund total)
+        if ($refundTotal < $totalVenta) 
+        $this->agregarAlResumenTarjetas($detalles, $resumenTarjetas);
+
+    }
+
+    private function construirLineaBase(array $detalles): string
+    {
+        $pv2           = str_pad($detalles['puntoDeVenta'] ?? '', 4, "0", STR_PAD_LEFT);
+        $importe       = $detalles['total'] ?? '';
+        $dia2          = $detalles['dia'] ?? '';
+        $mes2          = $detalles['mes'] ?? '';
+        $año2          = $detalles['año'] ?? '';
+        $hora2         = $detalles['hora'] ?? '';
+        $tipoTarjeta   = $detalles['tipoTarjeta'] ?? 'C';
+        $nombreTarjeta = strtoupper($detalles['nombreTarjeta'] ?? '');
+        $nombreTarjeta = str_pad(substr($nombreTarjeta, 0, 20), 20, " ", STR_PAD_RIGHT);
+        $terminal      = $detalles['terminal'] ?? '';
+        $lote          = $detalles['lote'] ?? '';
+        $cuotas        = isset($detalles['cuotas']) ? str_pad($detalles['cuotas'], 3, "0", STR_PAD_LEFT) : '001';
+        $contadorStr   = $detalles['receiptNumber'] ?? '00000';
+        $idVenta       = $detalles['idVenta'] ?? '';
+
+        return "{$pv2}{$importe}{$dia2}{$mes2}{$año2}{$hora2}"
+            . "{$tipoTarjeta}{$nombreTarjeta}{$terminal}"
+            . "{$lote}{$cuotas}{$contadorStr}{$idVenta}";
+    }
+
+    private function validarCampos(array $detalles): array
+    {
+        $erroresPV     = [];
+        $erroresClover = [];
+
+        if (empty($detalles['puntoDeVenta'])) {
+            $erroresPV[] = "Falta Punto de venta";
+        }
+
+        $otrosCampos = [
+            'Terminal'        => $detalles['terminal'] ?? null,
+            'Lote'            => $detalles['lote'] ?? null,
+            'ID de venta'     => $detalles['idVenta'] ?? null,
+            'Tipo de tarjeta' => !empty($detalles['tipoTarjeta']) ? $detalles['tipoTarjeta'] : 'C', 
+            'Nombre tarjeta'  => trim($detalles['nombreTarjeta'] ?? ''),
+            'Día'             => $detalles['dia'] ?? null,
+            'Mes'             => $detalles['mes'] ?? null,
+            'Hora'            => $detalles['hora'] ?? null,
+            'Cuotas'          => isset($detalles['cuotas']) ? str_pad($detalles['cuotas'], 3, "0", STR_PAD_LEFT) : null,
+        ];
+
+        foreach ($otrosCampos as $nombre => $valor) {
+            if (is_null($valor) || $valor === '') {
+                $erroresClover[] = "Falta {$nombre}";
+            }
+        }
+
+        return ['pv' => $erroresPV, 'clover' => $erroresClover];
+    }
+
+    private function anexarErroresLinea(string $lineaBase, array $errores): string
+    {
+        if (empty($errores['pv']) && empty($errores['clover'])) {
+            return $lineaBase;
+        }
+
+        $detalleError = $lineaBase . " | ";
+        if (!empty($errores['pv'])) {
+            $detalleError .= implode(", ", $errores['pv']) . " (Problema en BD)";
+        }
+        if (!empty($errores['pv']) && !empty($errores['clover'])) {
+            $detalleError .= " | ";
+        }
+        if (!empty($errores['clover'])) {
+            $detalleError .= implode(", ", $errores['clover']) . " (Problema en Clover)";
+        }
+
+        return $detalleError;
+    }
+
+    private function esErrorGrave(array $errores): bool
+    {
+        return in_array("Falta Punto de venta", $errores['pv'], true) ||
+            in_array("Falta Terminal", $errores['clover'], true) ||
+            in_array("Falta Lote", $errores['clover'], true);
+    }
+
+    private function procesarCashback(array $detalles, array &$lineasDetalle): void
+    {
+        // si refund total, ignorar cashback
+        if ($this->ordenRefundTotal($detalles)) {
+            return;
+        }
+
+        if (!empty($detalles['cashback']) && $detalles['cashback'] > 0) {
+            $pv2             = str_pad($detalles['puntoDeVenta'] ?? '', 4, "0", STR_PAD_LEFT);
+            $importeCashback = str_pad(number_format($detalles['cashback'] / 100, 2, '', ''), 12, "0", STR_PAD_LEFT);
+            $dia2            = $detalles['dia'] ?? '';
+            $mes2            = $detalles['mes'] ?? '';
+            $año2            = $detalles['año'] ?? '';
+            $hora2           = $detalles['hora'] ?? '';
+            $nombreTarjeta = strtoupper($detalles['nombreTarjeta'] ?? '');
+            $nombreTarjeta = str_pad(substr($nombreTarjeta, 0, 20), 20, " ", STR_PAD_RIGHT);
+            $terminal      = $detalles['terminal'] ?? '';
+            $lote            = $detalles['lote'] ?? '';
+            $cuotas          = isset($detalles['cuotas']) ? str_pad($detalles['cuotas'], 3, "0", STR_PAD_LEFT) : '001';
+            $contadorStr     = $detalles['receiptNumber'] ?? '00000';
+            $idVenta         = $detalles['idVenta'] ?? '';
+
+            $lineaCashback = "{$pv2}{$importeCashback}{$dia2}{$mes2}{$año2}{$hora2}$"
+                        . "{$nombreTarjeta}{$terminal}{$lote}{$cuotas}{$contadorStr}{$idVenta} | Registro de retiro/cashback";
+
+            $lineasDetalle[] = $lineaCashback;
         }
     }
 
-    public function ObtenerDetallesOrden(string $orderId): array
+    private function procesarRefunds(array $detalles, array &$erroresLeves): void
     {
-        try {
-            $expand = rawurlencode("payments,payments.cardTransaction,payments.device,employee");
-            $url = "{$this->baseUrl}/{$this->mid}/orders/{$orderId}?expand={$expand}";
+        $totalVenta = isset($detalles['total']) ? (int)$detalles['total'] : 0;
+        $refunds    = $detalles['refunds'] ?? [];
+        $refundTotal = 0;
 
-            $client = new Client();
-            $response = $client->request('GET', $url, [
-                'headers' => [
-                    'accept' => 'application/json',
-                    'authorization' => "Bearer {$this->token}",
-                ],
-                'timeout' => 30,
-            ]);
-
-            $data = json_decode($response->getBody()->getContents(), true);
-            if (empty($data)) return [];
-
-            $fecha = isset($data['createdTime']) 
-                ? new \DateTimeImmutable('@' . (int)($data['createdTime'] / 1000))
-                : null;
-
-            $dia  = $fecha ? $fecha->format('d') : null;
-            $mes  = $fecha ? $fecha->format('m') : null;
-            $año  = $fecha ? $fecha->format('Y') : null;
-            $hora = $fecha ? $fecha->format('His') : null;
-
-            $employeeData = $data['employee'] ?? [];
-            $pvInfo = $this->obtenerPuntoDeVenta($employeeData);
-
-            $tipoTarjeta   = null;
-            $nombreTarjeta = null;
-            $terminal      = $pvInfo['terminal'] ?? null;
-            $lote          = null;
-            $cuotas        = null;
-
-            if (!empty($data['payments']['elements'])) {
-                $pago = $data['payments']['elements'][0];
-
-                $typeCard = strtoupper($pago['cardTransaction']['extra']['func']?? '');
-                $tipoTarjeta = ($typeCard === 'DEBIT') ? 'D' : (($typeCard === 'CREDIT') ? 'C' : null);
-
-                $nombreTarjeta = $pago['cardTransaction']['cardType'] 
-                              ?? $pago['tender']['label'] 
-                              ?? null;
-                if ($nombreTarjeta) $nombreTarjeta = substr($nombreTarjeta, 0, 20);
-
-                $lote = $pago['transactionInfo']['batchNumber'] ?? null;
-
-                $cuotas = $pago['transactionInfo']['installmentsQuantity'] ?? null;
-                if ($cuotas !== null && (int)$cuotas <= 0) $cuotas = 1;
-            }
-
-            $total = isset($data['total']) 
-                ? str_pad(number_format($data['total'] / 100, 2, '', ''), 10, "0", STR_PAD_LEFT) 
-                : str_pad('0', 10, "0", STR_PAD_LEFT);
-
-            return [
-                'idVenta'       => $data['id'] ?? null,
-                'puntoDeVenta'  => $pvInfo['pto_vta'] ?? null,
-                'sucursal'      => $pvInfo['sucursal'] ?? null,
-                'caja'          => $pvInfo['caja'] ?? null,
-                'terminal'      => $terminal,
-                'total'         => $total,
-                'dia'           => $dia,
-                'mes'           => $mes,
-                'año'           => $año,
-                'hora'          => $hora,
-                'tipoTarjeta'   => $tipoTarjeta,
-                'nombreTarjeta' => $nombreTarjeta,
-                'lote'          => $lote,
-                'cuotas'        => $cuotas,
-                'refunds'       => $data['payments']['elements'][0]['refunds']['elements'] ?? []
-            ];
-
-        } catch (\Exception $e) {
-            self::logMessage("Error en ObtenerDetallesOrden: " . $e->getMessage());
-            return [];
+        foreach ($refunds as $refund) {
+            $refundTotal += (int)($refund['amount'] ?? 0);
         }
+
+        // Si refund total → NO procesamos
+        if ($refundTotal >= $totalVenta) {
+            return;
+        }
+
+        foreach ($refunds as $refund) {
+            $pv2           = $detalles['puntoDeVenta'] ?? '';
+            $importeRefund = str_pad(number_format($refund['amount'] / 100, 2, '', ''), 12, "0", STR_PAD_LEFT);
+            $dia2          = $detalles['dia'] ?? '';
+            $mes2          = $detalles['mes'] ?? '';
+            $año2          = $detalles['año'] ?? '';
+            $hora2         = $detalles['hora'] ?? '';
+            $tipoTarjeta   = $detalles['tipoTarjeta'] ?? 'C';
+            $nombreTarjeta = $detalles['nombreTarjeta'] ?? '';
+            $terminal      = $detalles['terminal'] ?? '';
+            $lote          = $detalles['lote'] ?? '';
+            $cuotas        = isset($detalles['cuotas']) ? str_pad($detalles['cuotas'], 3, "0", STR_PAD_LEFT) : '001';
+            $contadorStr   = $detalles['receiptNumber'] ?? '00000';
+            $idVenta       = $detalles['idVenta'] ?? '';
+
+            $lineaRefund = "{$pv2}-{$importeRefund}{$dia2}{$mes2}{$año2}{$hora2}"
+                        . "{$tipoTarjeta}{$nombreTarjeta}{$terminal}"
+                        . "{$lote}{$cuotas}{$contadorStr}{$idVenta} | Registro con devolucion";
+
+            $erroresLeves[] = $lineaRefund;
+        }
+    }
+
+    private function agregarAlResumenTarjetas(array $detalles, array &$resumenTarjetas): void
+    {
+        $sucursal   = $detalles['sucursal'] ?? '';
+        $fecha      = ($detalles['dia'] ?? '').($detalles['mes'] ?? '').($detalles['año'] ?? '');
+        $terminal   = str_pad($detalles['terminal'] ?? '', 10, "0", STR_PAD_LEFT);
+        $tipo       = $detalles['tipoTarjeta'] ?? 'C';
+        $lote       = $detalles['lote'] ?? '';
+        $cuotas     = isset($detalles['cuotas']) ? str_pad($detalles['cuotas'], 3, "0", STR_PAD_LEFT) : '001';
+
+        // 1) Normalizar nombre de tarjeta (trim + upper)
+        $rawNombre = strtoupper(trim($detalles['nombreTarjeta'] ?? ''));
+
+        // 2) Mapeo de variantes comunes hacia las claves que espera armaKey()
+        $normalizaciones = [
+            // === AMERICAN EXPRESS ===
+            'AMERICAN EXPRESS' => 'AMEX',
+            'AMEX'             => 'AMEX',
+            'AX QR MODO'       => 'AMEX',
+
+            // === MC-NATIVA (Mastercard Nativa) ===
+            'MC-NATIVA'        => 'NATIVA MC',
+            'MC NATIVA'        => 'NATIVA MC',
+            'NATIVA MC'        => 'NATIVA MC',
+            'NC QR MODO'       => 'NATIVA MC',
+
+            // === VISA ===
+            'VISA'             => 'VISA',
+            'VISA DEBITO'      => 'VISA DEBITO',
+            'V1 QR MODO'       => 'VISA',
+            'V3 QR MODO'       => 'VISA',
+            'V1 QR CDNI'       => 'VISA',
+            'V3 QR CDNI'       => 'VISA',
+
+            // === NARANJA ===
+            'NARANJA'          => 'NARANJA',
+            'TN QR MODO'       => 'NARANJA',
+            'PCT QR NARA'      => 'NARANJA',
+
+            // === PLATINO (Río y Villter) ===
+            'PLATINO 4 RIO'    => 'PLATINO',
+            'PLATINO VILLTER'  => 'PLATINO',
+            'PLATINO'          => 'PLATINO',
+            'PLATINO VM'       => 'PLATINO',
+
+            // === CABAL ===
+            'CABAL'            => 'CABAL',
+            'CA QR MODO'       => 'CABAL',
+
+            // === JERARQUICO ===
+            'JERARQUICO'       => 'JERARQUICOS',
+            'JERARQUICOS'      => 'JERARQUICOS',
+
+            // === BELL VILLE CORFA (local) ===
+            'BELL VILLE CORFA' => 'TARJ. LOCAL',
+            'TARJETA LOCAL'    => 'TARJ. LOCAL',
+            'TARJ. LOCAL'      => 'TARJ. LOCAL',
+
+            // === PAGOS QR (cuentas y medios varios) ===
+            'PAGOS QR IN CTA'  => 'PCT QR MODO',
+            'PCT QR MODO'      => 'PCT QR MODO',
+            'PCT QR CDNI'      => 'PCT QR CDNI',
+            'PCT QR MERC'      => 'PCT QR MERC',
+            'PCT QR PERS'      => 'PCT QR PERS',
+            'PCT QR PREX'      => 'PCT QR PREX',
+            'PCT QR UALA'      => 'PCT QR UALA',
+            'PCT QR AGIL'      => 'PCT QR AGIL',
+            'PCT QR CLAR'      => 'PCT QR CLAR',
+            'PCT QR'           => 'PCT QR',
+
+            // === MASTERCARD y derivados ===
+            'MASTERCARD'       => 'MASTERCARD',
+            'MC QR MODO'       => 'MASTERCARD',
+            'MC QR CDNI'       => 'MASTERCARD',
+            'MC QR APP T'      => 'MASTERCARD',
+            'CBESA-MAST'       => 'MASTERCARD',
+            'BE QR MODO'       => 'MASTERCARD',
+            'DM QR MODO'       => 'MASTERCARD',
+            'MA QR MODO'       => 'MASTERCARD',
+            'MAESTRO'          => 'MAESTRO',
+            'MC DEBIT'         => 'MAESTRO',
+
+            // === Otros ===
+            'DINERS'           => 'DINERS',
+            'LA ZONAL'         => 'LA ZONAL',
+        ];
+
+        $entidad = $normalizaciones[$rawNombre] ?? $rawNombre;
+
+        // 3) Usar MID si está disponible para la regla especial dentro de armaKey()
+        $comercio = $detalles['mid'] ?? $sucursal;
+
+        // 4) Llamar armaKey con la entidad normalizada
+        $keyTarjeta = self::armaKey($entidad, $tipo, $cuotas, $lote, $comercio);
+
+        $groupKey = "{$sucursal}|{$fecha}|{$terminal}|{$tipo}|{$keyTarjeta}|{$lote}";
+        if (!isset($resumenTarjetas[$groupKey])) {
+            $resumenTarjetas[$groupKey] = 0;
+        }
+        $resumenTarjetas[$groupKey] += (int)($detalles['total'] ?? 0);
+    }
+
+
+    private function lineaResumenDefinitiva(array $orden, array $detalles): void
+    {
+        $pv  = $orden['puntoDeVenta'] ?? '';
+        $dia = $orden['dia'] ?? '';
+        $mes = $orden['mes'] ?? '';
+
+        $key = "{$pv}_{$dia}_{$mes}";
+
+        // Validamos los campos usando los DETALLES
+        $errores = $this->validarCampos($detalles);
+
+        // Generamos la línea base según si hay errores o no
+        $lineaBase = $this->generarLineaResumen($orden, $errores);
+
+        // Anexamos errores si existen
+        $linea = $this->anexarErroresLinea($lineaBase, $errores);
+
+        // Si no existe la clave todavía → lo guardamos tal cual
+        if (!isset($this->ResumenesDefinitivos[$key])) {
+            $this->ResumenesDefinitivos[$key] = $linea;
+            return;
+        }
+
+        // Si estaba en .ok y ahora viene .err → lo pisamos
+        if (str_contains($linea, '.err')) {
+            $this->ResumenesDefinitivos[$key] = $linea;
+        }
+
+        // Si ya está en .err → se mantiene
+        if (str_contains($this->ResumenesDefinitivos[$key], '.err')) {
+            return;
+        }
+    }
+
+
+
+    private function guardarArchivos(
+        array $lineasResumen,
+        array $lineasDetalle,
+        array $erroresGraves,
+        array $erroresLeves,
+        array $resumenTarjetas
+    ): void {
+        $rootDir = dirname(__DIR__);
+
+        file_put_contents($rootDir . '/resumen_ordenes.txt',implode(PHP_EOL, $this->ResumenesDefinitivos));        
+        file_put_contents($rootDir . '/resumen_detalle_ordenes.txt', implode(PHP_EOL, $lineasDetalle));
+        file_put_contents($rootDir . '/errores_graves.txt', implode(PHP_EOL, $erroresGraves));
+        file_put_contents($rootDir . '/errores_leves.txt', implode(PHP_EOL, $erroresLeves));
+
+        $lineasTarjetas = [];
+        foreach ($resumenTarjetas as $k => $importe) {
+            list($sucursal, $fecha, $terminal, $tipo, $keyTarjeta, $lote) = explode("|", $k);
+
+            // 👉 Formateo el importe acá:
+            $importeFormateado = str_pad(number_format($importe / 100, 2, '', ''), 12, "0", STR_PAD_LEFT);
+
+            $lineasTarjetas[] = "{$sucursal}{$fecha}{$terminal}{$tipo}{$keyTarjeta}{$importeFormateado}";
+        }
+        file_put_contents($rootDir . '/resumen_tarjetas.txt', implode(PHP_EOL, $lineasTarjetas));
     }
 }
