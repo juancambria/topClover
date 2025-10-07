@@ -72,6 +72,7 @@ class Informes extends Clover
             "MA QR MODO" => 1041, "MAESTRO" => 1041, "MASTERCARD" => 1041, "MC QR MODO" => 1041,
             "MC QR CDNI" => 1041, "V3 QR CDNI" => 1091, "MC DEBIT" => 1041, "NARANJA" => 1421,
             "NATIVA MC" => 1520, "NC QR MODO" => 1520, "PLATINO" => 1021, "PLATINO VM" => 1021,
+            "PLATINO 4 RIO" => 1021, "PLATINO VILLTER" => 1021, "TARJ.LOCAL" => 1610,
             "V1 QR MODO" => 1091, "V3 QR MODO" => 1091, "VISA DEBITO" => 1091, "VISA" => 1091,
             "TARJ. LOCAL" => 1610, "LA ZONAL" => 1510, "DINERS" => 1030, "V1 QR CDNI" => 1091,
             "MC QR APP T" => 1530, "TN QR MODO" => 1421, "PCT QR MODO" => 1530, "PCT QR CDNI" => 1530,
@@ -117,18 +118,12 @@ class Informes extends Clover
      * generarArchivosResumen
      * Toma el array de órdenes resumidas (lo que devuelve ObtenerResumenOrdenes),
      * hace las consultas a ObtenerDetallesOrden, aplica validaciones y genera los archivos:
-     * - resumen_ordenes.txt
-     * - resumen_detalle_ordenes.txt
-     * - errores_graves.txt
-     * - errores_leves.txt
-     * - resumen_tarjetas.txt
-     *
      * Mantiene la lógica original, y escribe los archivos en la raíz del proyecto
      * (misma ubicación donde antes lo hacía procesa.php). Para eso uso dirname(__DIR__).
      *
      * NOTA: este método escribe los archivos directamente.
      */
-    public function generarArchivosResumen(array $ordenes): void
+    public function generarArchivosResumen(array $ordenes, string $fechaArchivo): void
     {
         if (empty($ordenes)) {
             return;
@@ -146,17 +141,12 @@ class Informes extends Clover
         foreach ($ordenes as $orden) {
             if (empty($orden['id'])) continue;
 
-            // primero traemos los detalles completos
             $detalles = $this->ObtenerDetallesOrden($orden['id']);
             if (empty($detalles)) continue;
 
-            // ahora sí chequeamos refund total
-            if ($this->ordenRefundTotal($detalles)) {
-                continue; // ignoramos orden con refund total
-            }
+            if ($this->ordenRefundTotal($detalles)) continue;
 
             $this->lineaResumenDefinitiva($orden, $detalles);
-
 
             $this->procesarDetallesOrden(
                 $detalles,
@@ -169,13 +159,11 @@ class Informes extends Clover
 
         $ventasOk = [];
         foreach ($lineasDetalle as $linea) {
-            // extraemos idVenta del final de la línea (asumiendo que lo tenés al final)
             if (preg_match('/(\d+)$/', $linea, $matches)) {
                 $ventasOk[] = $matches[1];
             }
         }
 
-        // actualizar estado en $ordenes
         foreach ($ordenes as &$orden) {
             $idVenta = $orden['id'] ?? null;
             if ($idVenta && in_array($idVenta, $ventasOk, true)) {
@@ -186,8 +174,10 @@ class Informes extends Clover
         }
         unset($orden);
 
-        $this->guardarArchivos($lineasResumen, $lineasDetalle, $erroresGraves, $erroresLeves, $resumenTarjetas);
+        // Pasar fechaArchivo a guardarArchivos
+        $this->guardarArchivos($lineasResumen, $lineasDetalle, $erroresGraves, $erroresLeves, $resumenTarjetas, $fechaArchivo);
     }
+
 
     /* ================= FUNCIONES AUXILIARES ================= */
 
@@ -416,83 +406,83 @@ class Informes extends Clover
         $cuotas     = isset($detalles['cuotas']) ? str_pad($detalles['cuotas'], 3, "0", STR_PAD_LEFT) : '001';
 
         // 1) Normalizar nombre de tarjeta (trim + upper)
-        $rawNombre = strtoupper(trim($detalles['nombreTarjeta'] ?? ''));
+        $entidad = strtoupper(trim($detalles['nombreTarjeta'] ?? ''));
 
-        // 2) Mapeo de variantes comunes hacia las claves que espera armaKey()
-        $normalizaciones = [
-            // === AMERICAN EXPRESS ===
-            'AMERICAN EXPRESS' => 'AMEX',
-            'AMEX'             => 'AMEX',
-            'AX QR MODO'       => 'AMEX',
+        // // 2) Mapeo de variantes comunes hacia las claves que espera armaKey()
+        // $normalizaciones = [
+        //     // === AMERICAN EXPRESS ===
+        //     'AMERICAN EXPRESS' => 'AMEX',
+        //     'AMEX'             => 'AMEX',
+        //     'AX QR MODO'       => 'AMEX',
 
-            // === MC-NATIVA (Mastercard Nativa) ===
-            'MC-NATIVA'        => 'NATIVA MC',
-            'MC NATIVA'        => 'NATIVA MC',
-            'NATIVA MC'        => 'NATIVA MC',
-            'NC QR MODO'       => 'NATIVA MC',
+        //     // === MC-NATIVA (Mastercard Nativa) ===
+        //     'MC-NATIVA'        => 'NATIVA MC',
+        //     'MC NATIVA'        => 'NATIVA MC',
+        //     'NATIVA MC'        => 'NATIVA MC',
+        //     'NC QR MODO'       => 'NATIVA MC',
 
-            // === VISA ===
-            'VISA'             => 'VISA',
-            'VISA DEBITO'      => 'VISA DEBITO',
-            'V1 QR MODO'       => 'VISA',
-            'V3 QR MODO'       => 'VISA',
-            'V1 QR CDNI'       => 'VISA',
-            'V3 QR CDNI'       => 'VISA',
+        //     // === VISA ===
+        //     'VISA'             => 'VISA',
+        //     'VISA DEBITO'      => 'VISA DEBITO',
+        //     'V1 QR MODO'       => 'VISA',
+        //     'V3 QR MODO'       => 'VISA',
+        //     'V1 QR CDNI'       => 'VISA',
+        //     'V3 QR CDNI'       => 'VISA',
 
-            // === NARANJA ===
-            'NARANJA'          => 'NARANJA',
-            'TN QR MODO'       => 'NARANJA',
-            'PCT QR NARA'      => 'NARANJA',
+        //     // === NARANJA ===
+        //     'NARANJA'          => 'NARANJA',
+        //     'TN QR MODO'       => 'NARANJA',
+        //     'PCT QR NARA'      => 'NARANJA',
 
-            // === PLATINO (Río y Villter) ===
-            'PLATINO 4 RIO'    => 'PLATINO',
-            'PLATINO VILLTER'  => 'PLATINO',
-            'PLATINO'          => 'PLATINO',
-            'PLATINO VM'       => 'PLATINO',
+        //     // === PLATINO (Río y Villter) ===
+        //     'PLATINO 4 RIO'    => 'PLATINO',
+        //     'PLATINO VILLTER'  => 'PLATINO',
+        //     'PLATINO'          => 'PLATINO',
+        //     'PLATINO VM'       => 'PLATINO',
 
-            // === CABAL ===
-            'CABAL'            => 'CABAL',
-            'CA QR MODO'       => 'CABAL',
+        //     // === CABAL ===
+        //     'CABAL'            => 'CABAL',
+        //     'CA QR MODO'       => 'CABAL',
 
-            // === JERARQUICO ===
-            'JERARQUICO'       => 'JERARQUICOS',
-            'JERARQUICOS'      => 'JERARQUICOS',
+        //     // === JERARQUICO ===
+        //     'JERARQUICO'       => 'JERARQUICOS',
+        //     'JERARQUICOS'      => 'JERARQUICOS',
 
-            // === BELL VILLE CORFA (local) ===
-            'BELL VILLE CORFA' => 'TARJ. LOCAL',
-            'TARJETA LOCAL'    => 'TARJ. LOCAL',
-            'TARJ. LOCAL'      => 'TARJ. LOCAL',
+        //     // === BELL VILLE CORFA (local) ===
+        //     'BELL VILLE CORFA' => 'TARJ. LOCAL',
+        //     'TARJETA LOCAL'    => 'TARJ. LOCAL',
+        //     'TARJ. LOCAL'      => 'TARJ. LOCAL',
 
-            // === PAGOS QR (cuentas y medios varios) ===
-            'PAGOS QR IN CTA'  => 'PCT QR MODO',
-            'PCT QR MODO'      => 'PCT QR MODO',
-            'PCT QR CDNI'      => 'PCT QR CDNI',
-            'PCT QR MERC'      => 'PCT QR MERC',
-            'PCT QR PERS'      => 'PCT QR PERS',
-            'PCT QR PREX'      => 'PCT QR PREX',
-            'PCT QR UALA'      => 'PCT QR UALA',
-            'PCT QR AGIL'      => 'PCT QR AGIL',
-            'PCT QR CLAR'      => 'PCT QR CLAR',
-            'PCT QR'           => 'PCT QR',
+        //     // === PAGOS QR (cuentas y medios varios) ===
+        //     'PAGOS QR IN CTA'  => 'PCT QR MODO',
+        //     'PCT QR MODO'      => 'PCT QR MODO',
+        //     'PCT QR CDNI'      => 'PCT QR CDNI',
+        //     'PCT QR MERC'      => 'PCT QR MERC',
+        //     'PCT QR PERS'      => 'PCT QR PERS',
+        //     'PCT QR PREX'      => 'PCT QR PREX',
+        //     'PCT QR UALA'      => 'PCT QR UALA',
+        //     'PCT QR AGIL'      => 'PCT QR AGIL',
+        //     'PCT QR CLAR'      => 'PCT QR CLAR',
+        //     'PCT QR'           => 'PCT QR',
 
-            // === MASTERCARD y derivados ===
-            'MASTERCARD'       => 'MASTERCARD',
-            'MC QR MODO'       => 'MASTERCARD',
-            'MC QR CDNI'       => 'MASTERCARD',
-            'MC QR APP T'      => 'MASTERCARD',
-            'CBESA-MAST'       => 'MASTERCARD',
-            'BE QR MODO'       => 'MASTERCARD',
-            'DM QR MODO'       => 'MASTERCARD',
-            'MA QR MODO'       => 'MASTERCARD',
-            'MAESTRO'          => 'MAESTRO',
-            'MC DEBIT'         => 'MAESTRO',
+        //     // === MASTERCARD y derivados ===
+        //     'MASTERCARD'       => 'MASTERCARD',
+        //     'MC QR MODO'       => 'MASTERCARD',
+        //     'MC QR CDNI'       => 'MASTERCARD',
+        //     'MC QR APP T'      => 'MASTERCARD',
+        //     'CBESA-MAST'       => 'MASTERCARD',
+        //     'BE QR MODO'       => 'MASTERCARD',
+        //     'DM QR MODO'       => 'MASTERCARD',
+        //     'MA QR MODO'       => 'MASTERCARD',
+        //     'MAESTRO'          => 'MAESTRO',
+        //     'MC DEBIT'         => 'MAESTRO',
 
-            // === Otros ===
-            'DINERS'           => 'DINERS',
-            'LA ZONAL'         => 'LA ZONAL',
-        ];
+        //     // === Otros ===
+        //     'DINERS'           => 'DINERS',
+        //     'LA ZONAL'         => 'LA ZONAL',
+        // ];
 
-        $entidad = $normalizaciones[$rawNombre] ?? $rawNombre;
+        // $entidad = $normalizaciones[$rawNombre] ?? $rawNombre;
 
         // 3) Usar MID si está disponible para la regla especial dentro de armaKey()
         $comercio = $detalles['mid'] ?? $sucursal;
@@ -544,29 +534,35 @@ class Informes extends Clover
 
 
 
-    private function guardarArchivos(
-        array $lineasResumen,
-        array $lineasDetalle,
-        array $erroresGraves,
-        array $erroresLeves,
-        array $resumenTarjetas
-    ): void {
+    private function guardarArchivos(array $lineasResumen, array $lineasDetalle, array $erroresGraves, array $erroresLeves, array $resumenTarjetas, string $fechaArchivo): void {
         $rootDir = dirname(__DIR__);
+        $dt = new \DateTime($fechaArchivo);
+        $ddmm = $dt->format('dm');
+        $diaSemana = (int)$dt->format('N');
+        $ponerFechaEnTodos = $diaSemana >= 6;
 
-        file_put_contents($rootDir . '/resumen_ordenes.txt',implode(PHP_EOL, $this->ResumenesDefinitivos));        
-        file_put_contents($rootDir . '/resumen_detalle_ordenes.txt', implode(PHP_EOL, $lineasDetalle));
-        file_put_contents($rootDir . '/errores_graves.txt', implode(PHP_EOL, $erroresGraves));
-        file_put_contents($rootDir . '/errores_leves.txt', implode(PHP_EOL, $erroresLeves));
+        $archivos = [
+            'tarjetas' => '/tarjetas.txt', // unificado (sábado + domingo)
+            'detalle'  => "/tarj{$ddmm}.txt",
+            'errores_graves' => "/tarj{$ddmm}.er1",
+            'errores_leves'  => "/tarj{$ddmm}.er2",
+            'resumen_tarjetas' => "/pres{$ddmm}.txt"
+        ];
 
-        $lineasTarjetas = [];
-        foreach ($resumenTarjetas as $k => $importe) {
-            list($sucursal, $fecha, $terminal, $tipo, $keyTarjeta, $lote) = explode("|", $k);
+        if (!empty($lineasResumen)) file_put_contents($rootDir . $archivos['tarjetas'], implode(PHP_EOL, $lineasResumen) . PHP_EOL, FILE_APPEND);
+        if (!empty($lineasDetalle)) file_put_contents($rootDir . $archivos['detalle'], implode(PHP_EOL, $lineasDetalle));
+        if (!empty($erroresGraves)) file_put_contents($rootDir . $archivos['errores_graves'], implode(PHP_EOL, $erroresGraves));
+        if (!empty($erroresLeves)) file_put_contents($rootDir . $archivos['errores_leves'], implode(PHP_EOL, $erroresLeves));
 
-            // 👉 Formateo el importe acá:
-            $importeFormateado = str_pad(number_format($importe / 100, 2, '', ''), 12, "0", STR_PAD_LEFT);
-
-            $lineasTarjetas[] = "{$sucursal}{$fecha}{$terminal}{$tipo}{$keyTarjeta}{$importeFormateado}";
+        if (!empty($resumenTarjetas)) {
+            $lineasTarjetas = [];
+            foreach ($resumenTarjetas as $k => $importe) {
+                list($sucursal, $fecha, $terminal, $tipo, $keyTarjeta, $lote) = explode("|", $k);
+                $importeFormateado = str_pad(number_format($importe / 100, 2, '', ''), 12, "0", STR_PAD_LEFT);
+                $lineasTarjetas[] = "{$sucursal}{$fecha}{$terminal}{$tipo}{$keyTarjeta}{$importeFormateado}";
+            }
+            file_put_contents($rootDir . $archivos['resumen_tarjetas'], implode(PHP_EOL, $lineasTarjetas));
         }
-        file_put_contents($rootDir . '/resumen_tarjetas.txt', implode(PHP_EOL, $lineasTarjetas));
     }
+
 }
