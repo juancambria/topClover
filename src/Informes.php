@@ -68,7 +68,7 @@ class Informes extends Clover
     {
         $entidades = [
             "AMEX" => 1170, "AX QR MODO" => 1170, "CA QR MODO" => 1081, "CABAL" => 1081,
-            "CBESA-MAST" => 1481, "BE QR MODO" => 1481, "JERARQUICOS" => 1580, "DM QR MODO" => 1041,
+            "CBESA-MAST" => 1481, "MC BANCOR" => 1481, "BE QR MODO" => 1481, "JERARQUICOS" => 1580, "DM QR MODO" => 1041,
             "MA QR MODO" => 1041, "MAESTRO" => 1041, "MASTERCARD" => 1041, "MC QR MODO" => 1041,
             "MC QR CDNI" => 1041, "V3 QR CDNI" => 1091, "MC DEBIT" => 1041, "NARANJA" => 1421,
             "NATIVA MC" => 1520, "NC QR MODO" => 1520, "PLATINO" => 1021, "PLATINO VM" => 1021,
@@ -110,7 +110,6 @@ class Informes extends Clover
             }
         }
 
-        $key .= sprintf('%03d', $lote);
         return $key;
     }
 
@@ -147,6 +146,7 @@ class Informes extends Clover
             if ($this->ordenRefundTotal($detalles)) continue;
 
             $this->lineaResumenDefinitiva($orden, $detalles);
+            $lineasResumen = array_values($this->ResumenesDefinitivos); 
 
             $this->procesarDetallesOrden(
                 $detalles,
@@ -177,7 +177,6 @@ class Informes extends Clover
         // Pasar fechaArchivo a guardarArchivos
         $this->guardarArchivos($lineasResumen, $lineasDetalle, $erroresGraves, $erroresLeves, $resumenTarjetas, $fechaArchivo);
     }
-
 
     /* ================= FUNCIONES AUXILIARES ================= */
 
@@ -212,7 +211,6 @@ class Informes extends Clover
         return "{$pv}{$dia}{$mes}{$estado}";
     }
 
-
     private function procesarDetallesOrden(
         array $detalles,
         array &$lineasDetalle,
@@ -221,14 +219,17 @@ class Informes extends Clover
         array &$resumenTarjetas
     ): void {
         $refundTotal = array_sum(array_column($detalles['refunds'] ?? [], 'amount'));
+        $cashback = isset($detalles['cashback']) ? (int)$detalles['cashback'] : 0;
+        $totalVenta = (int)($detalles['total'] ?? 0); // monto real de la venta
 
-        $totalVenta = (int)($detalles['total'] ?? 0);
+        // 1) Procesar la venta completa
+        if ($totalVenta > 0) {
+            $detallesVenta = $detalles;
+            $detallesVenta['total'] = $totalVenta; 
 
-        // Solo procesar si no es refund total
-        if ($refundTotal < $totalVenta) {
-            $lineaBase = $this->construirLineaBase($detalles);
-            $errores   = $this->validarCampos($detalles);
-            $detalleErro = $this->anexarErroresLinea($lineaBase, $errores);
+            $lineaBase    = $this->construirLineaBase($detallesVenta);
+            $errores      = $this->validarCampos($detallesVenta);
+            $detalleErro  = $this->anexarErroresLinea($lineaBase, $errores);
 
             if ($this->esErrorGrave($errores)) {
                 $erroresGraves[] = $detalleErro;
@@ -238,39 +239,61 @@ class Informes extends Clover
                 $lineasDetalle[] = $lineaBase;
             }
 
-            $this->procesarRefunds($detalles, $erroresLeves);  // registro de devoluciones
+            $this->procesarRefunds($detalles, $erroresLeves); // registrar devoluciones
+            $this->agregarAlResumenTarjetas($detalles, $resumenTarjetas); // resumen tarjetas
         }
 
-        // Cashback siempre que exista, aunque haya refund parcial
-        $this->procesarCashback($detalles, $lineasDetalle);
-
-        // Resumen tarjetas (si no es refund total)
-        if ($refundTotal < $totalVenta) 
-        $this->agregarAlResumenTarjetas($detalles, $resumenTarjetas);
-
+        // 2) Procesar línea de cashback (si hay)
+        if ($cashback > 0) {
+            $this->procesarCashback($detalles, $lineasDetalle); // línea adicional
+        }
     }
 
     private function construirLineaBase(array $detalles): string
     {
         $pv2           = str_pad($detalles['puntoDeVenta'] ?? '', 4, "0", STR_PAD_LEFT);
-        $importe       = $detalles['total'] ?? '';
+        $importe       = str_pad(number_format(($detalles['total'] ?? 0) / 100, 2, '', ''), 12, "0", STR_PAD_LEFT);
         $dia2          = $detalles['dia'] ?? '';
         $mes2          = $detalles['mes'] ?? '';
-        $año2          = $detalles['año'] ?? '';
+        $año2          = substr($detalles['año'] ?? '', -2);
         $hora2         = $detalles['hora'] ?? '';
         $tipoTarjeta   = $detalles['tipoTarjeta'] ?? 'C';
-        $nombreTarjeta = strtoupper($detalles['nombreTarjeta'] ?? '');
+
+        $nombreTarjeta = isset($detalles['nombreTarjeta']) ? trim($detalles['nombreTarjeta']) : '';
+        $nombreTarjeta = strtoupper($nombreTarjeta);
         $nombreTarjeta = str_pad(substr($nombreTarjeta, 0, 20), 20, " ", STR_PAD_RIGHT);
-        $terminal      = $detalles['terminal'] ?? '';
-        $lote          = $detalles['lote'] ?? '';
-        $cuotas        = isset($detalles['cuotas']) ? str_pad($detalles['cuotas'], 3, "0", STR_PAD_LEFT) : '001';
-        $contadorStr   = $detalles['receiptNumber'] ?? '00000';
-        $idVenta       = $detalles['idVenta'] ?? '';
+
+        $terminal = str_pad($detalles['terminal'] ?? '', 10, "0", STR_PAD_LEFT);
+        $lote     = str_pad($detalles['lote'] ?? '', 4, "0", STR_PAD_LEFT);
+        $cuotas   = isset($detalles['cuotas']) ? str_pad($detalles['cuotas'], 3, "0", STR_PAD_LEFT) : '001';
+
+        // === Determinar contadorStr ===
+        $contadorStr = $detalles['receiptNumber'] ?? null;
+
+        if (empty($contadorStr) && !empty($detalles['note'])) {
+            $note = trim($detalles['note']);
+            if (preg_match('/Cupo(?:n|ón)\s*[:\-]?\s*0*([0-9]+)/iu', $note, $m)) {
+                $contadorStr = str_pad($m[1], 5, "0", STR_PAD_LEFT);
+            }
+        }
+
+        if (empty($contadorStr)) {
+            $contadorStr = '00000';
+        }
+
+        $contadorStr = str_pad($contadorStr, 5, "0", STR_PAD_LEFT);
 
         return "{$pv2}{$importe}{$dia2}{$mes2}{$año2}{$hora2}"
             . "{$tipoTarjeta}{$nombreTarjeta}{$terminal}"
-            . "{$lote}{$cuotas}{$contadorStr}{$idVenta}";
+            . "{$lote}{$cuotas}{$contadorStr}";
     }
+
+
+
+
+
+
+
 
     private function validarCampos(array $detalles): array
     {
@@ -331,28 +354,38 @@ class Informes extends Clover
 
     private function procesarCashback(array $detalles, array &$lineasDetalle): void
     {
-        // si refund total, ignorar cashback
-        if ($this->ordenRefundTotal($detalles)) {
-            return;
-        }
+        $cashback = isset($detalles['cashback']) ? (int)$detalles['cashback'] : 0;
+        $totalVenta = isset($detalles['total']) ? (int)$detalles['total'] : 0;
 
-        if (!empty($detalles['cashback']) && $detalles['cashback'] > 0) {
-            $pv2             = str_pad($detalles['puntoDeVenta'] ?? '', 4, "0", STR_PAD_LEFT);
-            $importeCashback = str_pad(number_format($detalles['cashback'] / 100, 2, '', ''), 12, "0", STR_PAD_LEFT);
-            $dia2            = $detalles['dia'] ?? '';
-            $mes2            = $detalles['mes'] ?? '';
-            $año2            = $detalles['año'] ?? '';
-            $hora2           = $detalles['hora'] ?? '';
-            $nombreTarjeta = strtoupper($detalles['nombreTarjeta'] ?? '');
-            $nombreTarjeta = str_pad(substr($nombreTarjeta, 0, 20), 20, " ", STR_PAD_RIGHT);
-            $terminal      = $detalles['terminal'] ?? '';
-            $lote            = $detalles['lote'] ?? '';
-            $cuotas          = isset($detalles['cuotas']) ? str_pad($detalles['cuotas'], 3, "0", STR_PAD_LEFT) : '001';
-            $contadorStr     = $detalles['receiptNumber'] ?? '00000';
-            $idVenta         = $detalles['idVenta'] ?? '';
+        // Solo procesar si hay cashback positivo y venta > 0
+        if ($cashback > 0 && $totalVenta > 0) {
+            $pv2           = str_pad($detalles['puntoDeVenta'] ?? '0000', 4, "0", STR_PAD_LEFT);
+            $importeCashback = str_pad($cashback, 12, "0", STR_PAD_LEFT);
 
-            $lineaCashback = "{$pv2}{$importeCashback}{$dia2}{$mes2}{$año2}{$hora2}$"
-                        . "{$nombreTarjeta}{$terminal}{$lote}{$cuotas}{$contadorStr}{$idVenta} | Registro de retiro/cashback";
+            $dia2          = str_pad($detalles['dia'] ?? '00', 2, "0", STR_PAD_LEFT);
+            $mes2          = str_pad($detalles['mes'] ?? '00', 2, "0", STR_PAD_LEFT);
+            $año2          = str_pad(substr($detalles['año'] ?? '00', -2), 2, "0", STR_PAD_LEFT);
+            $hora2         = str_pad($detalles['hora'] ?? '000000', 6, "0", STR_PAD_LEFT);
+
+            $nombreTarjeta = strtoupper(substr($detalles['nombreTarjeta'] ?? '', 0, 20));
+            $nombreTarjeta = str_pad($nombreTarjeta, 20, " ", STR_PAD_RIGHT);
+
+            $terminal      = str_pad($detalles['terminal'] ?? '0000000000', 10, "0", STR_PAD_LEFT);
+            $lote          = str_pad($detalles['lote'] ?? '0000', 4, "0", STR_PAD_LEFT);
+            $cuotas        = str_pad($detalles['cuotas'] ?? '001', 3, "0", STR_PAD_LEFT);
+
+            // === SUMA SEGURA PARA EVITAR DUPLICADO ===
+            $contadorOriginal = (int)($detalles['receiptNumber'] ?? 0);
+            $contadorNuevo = ($contadorOriginal + 10000) % 100000; // mantiene 5 dígitos sin pasarse
+            $contadorStr = str_pad((string)$contadorNuevo, 5, "0", STR_PAD_LEFT);
+
+            $tipoTarjeta = '$';
+
+            // $lineaCashback = "{$pv2}{$importeCashback}{$dia2}{$mes2}{$año2}{$hora2}{$tipoTarjeta}"
+            //     . "{$nombreTarjeta}{$terminal}{$lote}{$cuotas}{$contadorStr}{$idVenta}";
+
+            $lineaCashback = "{$pv2}{$importeCashback}{$dia2}{$mes2}{$año2}{$hora2}{$tipoTarjeta}"
+                . "{$nombreTarjeta}{$terminal}{$lote}{$cuotas}{$contadorStr}";
 
             $lineasDetalle[] = $lineaCashback;
         }
@@ -388,9 +421,12 @@ class Informes extends Clover
             $contadorStr   = $detalles['receiptNumber'] ?? '00000';
             $idVenta       = $detalles['idVenta'] ?? '';
 
+            // $lineaRefund = "{$pv2}-{$importeRefund}{$dia2}{$mes2}{$año2}{$hora2}"
+            //             . "{$tipoTarjeta}{$nombreTarjeta}{$terminal}"
+            //             . "{$lote}{$cuotas}{$contadorStr}{$idVenta} | Registro con devolucion";
             $lineaRefund = "{$pv2}-{$importeRefund}{$dia2}{$mes2}{$año2}{$hora2}"
                         . "{$tipoTarjeta}{$nombreTarjeta}{$terminal}"
-                        . "{$lote}{$cuotas}{$contadorStr}{$idVenta} | Registro con devolucion";
+                        . "{$lote}{$cuotas}{$contadorStr}";
 
             $erroresLeves[] = $lineaRefund;
         }
@@ -402,87 +438,13 @@ class Informes extends Clover
         $fecha      = ($detalles['dia'] ?? '').($detalles['mes'] ?? '').($detalles['año'] ?? '');
         $terminal   = str_pad($detalles['terminal'] ?? '', 10, "0", STR_PAD_LEFT);
         $tipo       = $detalles['tipoTarjeta'] ?? 'C';
-        $lote       = $detalles['lote'] ?? '';
+        $lote       = str_pad($detalles['lote'] ?? '', 3, "0", STR_PAD_LEFT) ?? '';
         $cuotas     = isset($detalles['cuotas']) ? str_pad($detalles['cuotas'], 3, "0", STR_PAD_LEFT) : '001';
 
         // 1) Normalizar nombre de tarjeta (trim + upper)
         $entidad = strtoupper(trim($detalles['nombreTarjeta'] ?? ''));
 
-        // // 2) Mapeo de variantes comunes hacia las claves que espera armaKey()
-        // $normalizaciones = [
-        //     // === AMERICAN EXPRESS ===
-        //     'AMERICAN EXPRESS' => 'AMEX',
-        //     'AMEX'             => 'AMEX',
-        //     'AX QR MODO'       => 'AMEX',
-
-        //     // === MC-NATIVA (Mastercard Nativa) ===
-        //     'MC-NATIVA'        => 'NATIVA MC',
-        //     'MC NATIVA'        => 'NATIVA MC',
-        //     'NATIVA MC'        => 'NATIVA MC',
-        //     'NC QR MODO'       => 'NATIVA MC',
-
-        //     // === VISA ===
-        //     'VISA'             => 'VISA',
-        //     'VISA DEBITO'      => 'VISA DEBITO',
-        //     'V1 QR MODO'       => 'VISA',
-        //     'V3 QR MODO'       => 'VISA',
-        //     'V1 QR CDNI'       => 'VISA',
-        //     'V3 QR CDNI'       => 'VISA',
-
-        //     // === NARANJA ===
-        //     'NARANJA'          => 'NARANJA',
-        //     'TN QR MODO'       => 'NARANJA',
-        //     'PCT QR NARA'      => 'NARANJA',
-
-        //     // === PLATINO (Río y Villter) ===
-        //     'PLATINO 4 RIO'    => 'PLATINO',
-        //     'PLATINO VILLTER'  => 'PLATINO',
-        //     'PLATINO'          => 'PLATINO',
-        //     'PLATINO VM'       => 'PLATINO',
-
-        //     // === CABAL ===
-        //     'CABAL'            => 'CABAL',
-        //     'CA QR MODO'       => 'CABAL',
-
-        //     // === JERARQUICO ===
-        //     'JERARQUICO'       => 'JERARQUICOS',
-        //     'JERARQUICOS'      => 'JERARQUICOS',
-
-        //     // === BELL VILLE CORFA (local) ===
-        //     'BELL VILLE CORFA' => 'TARJ. LOCAL',
-        //     'TARJETA LOCAL'    => 'TARJ. LOCAL',
-        //     'TARJ. LOCAL'      => 'TARJ. LOCAL',
-
-        //     // === PAGOS QR (cuentas y medios varios) ===
-        //     'PAGOS QR IN CTA'  => 'PCT QR MODO',
-        //     'PCT QR MODO'      => 'PCT QR MODO',
-        //     'PCT QR CDNI'      => 'PCT QR CDNI',
-        //     'PCT QR MERC'      => 'PCT QR MERC',
-        //     'PCT QR PERS'      => 'PCT QR PERS',
-        //     'PCT QR PREX'      => 'PCT QR PREX',
-        //     'PCT QR UALA'      => 'PCT QR UALA',
-        //     'PCT QR AGIL'      => 'PCT QR AGIL',
-        //     'PCT QR CLAR'      => 'PCT QR CLAR',
-        //     'PCT QR'           => 'PCT QR',
-
-        //     // === MASTERCARD y derivados ===
-        //     'MASTERCARD'       => 'MASTERCARD',
-        //     'MC QR MODO'       => 'MASTERCARD',
-        //     'MC QR CDNI'       => 'MASTERCARD',
-        //     'MC QR APP T'      => 'MASTERCARD',
-        //     'CBESA-MAST'       => 'MASTERCARD',
-        //     'BE QR MODO'       => 'MASTERCARD',
-        //     'DM QR MODO'       => 'MASTERCARD',
-        //     'MA QR MODO'       => 'MASTERCARD',
-        //     'MAESTRO'          => 'MAESTRO',
-        //     'MC DEBIT'         => 'MAESTRO',
-
-        //     // === Otros ===
-        //     'DINERS'           => 'DINERS',
-        //     'LA ZONAL'         => 'LA ZONAL',
-        // ];
-
-        // $entidad = $normalizaciones[$rawNombre] ?? $rawNombre;
+       
 
         // 3) Usar MID si está disponible para la regla especial dentro de armaKey()
         $comercio = $detalles['mid'] ?? $sucursal;
@@ -490,13 +452,12 @@ class Informes extends Clover
         // 4) Llamar armaKey con la entidad normalizada
         $keyTarjeta = self::armaKey($entidad, $tipo, $cuotas, $lote, $comercio);
 
-        $groupKey = "{$sucursal}|{$fecha}|{$terminal}|{$tipo}|{$keyTarjeta}|{$lote}";
+        $groupKey = "{$sucursal}{$fecha}{$terminal}{$tipo}{$keyTarjeta}{$lote}";
         if (!isset($resumenTarjetas[$groupKey])) {
             $resumenTarjetas[$groupKey] = 0;
         }
         $resumenTarjetas[$groupKey] += (int)($detalles['total'] ?? 0);
     }
-
 
     private function lineaResumenDefinitiva(array $orden, array $detalles): void
     {
@@ -532,36 +493,45 @@ class Informes extends Clover
         }
     }
 
-
-
-    private function guardarArchivos(array $lineasResumen, array $lineasDetalle, array $erroresGraves, array $erroresLeves, array $resumenTarjetas, string $fechaArchivo): void {
+    private function guardarArchivos(
+        array $lineasResumen,
+        array $lineasDetalle,
+        array $erroresGraves,
+        array $erroresLeves,
+        array $resumenTarjetas,
+        string $fechaArchivo
+    ): void {
         $rootDir = dirname(__DIR__);
         $dt = new \DateTime($fechaArchivo);
-        $ddmm = $dt->format('dm');
-        $diaSemana = (int)$dt->format('N');
-        $ponerFechaEnTodos = $diaSemana >= 6;
+        $ddmm = $dt->format('dm');          // Formato día-mes, usado en nombres de archivo
+        $diaSemana = (int)$dt->format('N'); // 1 (lunes) - 7 (domingo)
 
+        // === Casos especiales de procesamiento  
+        $ponerFechaEnTodos = true;
+        // $fechaDiaMes = $dt->format('d-m');
+
+        // if ($diaSemana >= 6) $ponerFechaEnTodos = true;                    // Sábado o domingo → unificamos
+        // // elseif ($fechaDiaMes === '16-10') $ponerFechaEnTodos = true;       // Día especial 16-10
+        // else $ponerFechaEnTodos = false;                                   // Resto → normal
+
+        // === Definimos los nombres de archivos  
         $archivos = [
-            'tarjetas' => '/tarjetas.txt', // unificado (sábado + domingo)
-            'detalle'  => "/tarj{$ddmm}.txt",
-            'errores_graves' => "/tarj{$ddmm}.er1",
-            'errores_leves'  => "/tarj{$ddmm}.er2",
+            'tarjetas'         => '/tarjetas.txt',          // unificado (sábado, domingo o especial)
+            'detalle'          => "/tarj{$ddmm}.txt",
+            'errores_graves'   => "/tarj{$ddmm}.er1",
+            'errores_leves'    => "/tarj{$ddmm}.er2",
             'resumen_tarjetas' => "/pres{$ddmm}.txt"
         ];
 
-        if (!empty($lineasResumen)) file_put_contents($rootDir . $archivos['tarjetas'], implode(PHP_EOL, $lineasResumen) . PHP_EOL, FILE_APPEND);
+        // === Guardamos cada archivo si hay contenido  
+        if (!empty($lineasResumen)) file_put_contents($rootDir . ($ponerFechaEnTodos ? $archivos['tarjetas'] : $archivos['detalle']), implode(PHP_EOL, $lineasResumen) . PHP_EOL, FILE_APPEND);
         if (!empty($lineasDetalle)) file_put_contents($rootDir . $archivos['detalle'], implode(PHP_EOL, $lineasDetalle));
         if (!empty($erroresGraves)) file_put_contents($rootDir . $archivos['errores_graves'], implode(PHP_EOL, $erroresGraves));
-        if (!empty($erroresLeves)) file_put_contents($rootDir . $archivos['errores_leves'], implode(PHP_EOL, $erroresLeves));
-
+        if (!empty($erroresLeves))  file_put_contents($rootDir . $archivos['errores_leves'], implode(PHP_EOL, $erroresLeves));
         if (!empty($resumenTarjetas)) {
-            $lineasTarjetas = [];
-            foreach ($resumenTarjetas as $k => $importe) {
-                list($sucursal, $fecha, $terminal, $tipo, $keyTarjeta, $lote) = explode("|", $k);
-                $importeFormateado = str_pad(number_format($importe / 100, 2, '', ''), 12, "0", STR_PAD_LEFT);
-                $lineasTarjetas[] = "{$sucursal}{$fecha}{$terminal}{$tipo}{$keyTarjeta}{$importeFormateado}";
-            }
-            file_put_contents($rootDir . $archivos['resumen_tarjetas'], implode(PHP_EOL, $lineasTarjetas));
+            $contenidoResumen = [];
+            foreach ($resumenTarjetas as $k => $v) $contenidoResumen[] = "{$k}{$v}";
+            file_put_contents($rootDir . $archivos['resumen_tarjetas'], implode(PHP_EOL, $contenidoResumen));
         }
     }
 
