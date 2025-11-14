@@ -15,6 +15,21 @@ class Informes extends Clover
         $this->cargarPuntosDeVenta(); // cargamos todos los puntos de venta al iniciar
     }
 
+
+    public function setCredenciales(string $token, string $mid, string $baseUrl): void
+    {
+        $this->token = $token;
+        $this->mid = $mid;
+        $this->baseUrl = $baseUrl;
+    }
+
+    public function setSucursal(string $sucursal): void
+    {
+        $this->sucursal = $sucursal;
+    }
+
+
+
     // Carga los PV desde la base de datos
     private function cargarPuntosDeVenta(): void
     {
@@ -68,12 +83,12 @@ class Informes extends Clover
     {
         $entidades = [
             "AMEX" => 1170, "AX QR MODO" => 1170, "CA QR MODO" => 1081, "CABAL" => 1081,
-            "CBESA-MAST" => 1481, "MC BANCOR" => 1481, "BE QR MODO" => 1481, "JERARQUICOS" => 1580, "DM QR MODO" => 1041,
+            "CBESA-MAST" => 1481, "MC BANCOR" => 1481, "MC-BANCOR" => 1481, "BE QR MODO" => 1481, "JERARQUICOS" => 1580, "DM QR MODO" => 1041,
             "MA QR MODO" => 1041, "MAESTRO" => 1041, "MASTERCARD" => 1041, "MC QR MODO" => 1041,
             "MC QR CDNI" => 1041, "V3 QR CDNI" => 1091, "MC DEBIT" => 1041, "NARANJA" => 1421,
             "NATIVA MC" => 1520, "NC QR MODO" => 1520, "PLATINO" => 1021, "PLATINO VM" => 1021,
             "PLATINO 4 RIO" => 1021, "PLATINO VILLTER" => 1021, "TARJ.LOCAL" => 1610,
-            "V1 QR MODO" => 1091, "V3 QR MODO" => 1091, "VISA DEBITO" => 1091, "VISA" => 1091,
+            "V1 QR MODO" => 1091, "V3 QR MODO" => 1091, "VISA DEBITO" => 1091, "VISA CREDITO" => 1091, "VISA" => 1091, 
             "TARJ. LOCAL" => 1610, "LA ZONAL" => 1510, "DINERS" => 1030, "V1 QR CDNI" => 1091,
             "MC QR APP T" => 1530, "TN QR MODO" => 1421, "PCT QR MODO" => 1530, "PCT QR CDNI" => 1530,
             "PCT QR MERC" => 1530, "PCT QR PERS" => 1530, "PCT QR NARA" => 1530, "PCT QR" => 1530,
@@ -113,6 +128,44 @@ class Informes extends Clover
         return $key;
     }
 
+    // === Genera la clave para presentaciones de cashback (8 caracteres fijos) ===
+    private function armaKeyCash(string $entidad, int $lote): string
+    {
+        $entidades = [
+            "CA QR MODO" => 1081, "CABAL" => 1081,
+            "DM QR MODO" => 1041, "MA QR MODO" => 1041,
+            "MAESTRO" => 1041, "MC DEBIT" => 1041,
+            "V3 QR CDNI" => 1091, "V1 QR MODO" => 1091,
+            "V3 QR MODO" => 1091, "VISA DEBITO" => 1091,
+            "VISA" => 1091, "V1 QR CDNI" => 1091
+        ];
+
+        $clave = $entidades[$entidad] ?? 9999;
+        $clave = substr($clave, 0, 3);
+
+        if ($clave == 104) {
+            if (in_array($entidad, ["MAESTRO", "MA QR MODO"])) {
+                $keyCash = "1551";
+            } elseif (in_array($entidad, ["MC DEBIT", "DM QR MODO"])) {
+                $keyCash = "1553";
+            }
+        } elseif ($clave == 108) {
+            $keyCash = "1650";
+        } elseif ($clave == 109) {
+            $keyCash = "1620";
+        } else {
+            $keyCash = "9999";
+        }
+
+        // Asegura que todo quede con longitud fija (4 + 3 = 7)
+        $keyCash .= str_pad((string)$lote, 3, "0", STR_PAD_LEFT);
+
+        // Y completa hasta 8 posiciones si hace falta
+        return str_pad($keyCash, 7, "0", STR_PAD_RIGHT);
+    }
+
+
+
     /**
      * generarArchivosResumen
      * Toma el array de órdenes resumidas (lo que devuelve ObtenerResumenOrdenes),
@@ -122,7 +175,7 @@ class Informes extends Clover
      *
      * NOTA: este método escribe los archivos directamente.
      */
-    public function generarArchivosResumen(array $ordenes, string $fechaArchivo): void
+    public function generarArchivosResumen(array $ordenes, string $fechaArchivo, string $directorioBase = 'SUCURSALES'): void
     {
         if (empty($ordenes)) {
             return;
@@ -174,8 +227,22 @@ class Informes extends Clover
         }
         unset($orden);
 
-        // Pasar fechaArchivo a guardarArchivos
-        $this->guardarArchivos($lineasResumen, $lineasDetalle, $erroresGraves, $erroresLeves, $resumenTarjetas, $fechaArchivo);
+        // 🔹 Crear carpeta específica por sucursal
+        $rutaSalida = "{$directorioBase}/{$this->sucursal}";
+        if (!is_dir($rutaSalida)) {
+            mkdir($rutaSalida, 0777, true);
+        }
+
+        // 🔹 Pasar ruta final al método de guardado
+        $this->guardarArchivos(
+            $lineasResumen,
+            $lineasDetalle,
+            $erroresGraves,
+            $erroresLeves,
+            $resumenTarjetas,
+            $fechaArchivo,
+            $rutaSalida 
+        );
     }
 
     /* ================= FUNCIONES AUXILIARES ================= */
@@ -251,7 +318,7 @@ class Informes extends Clover
 
     private function construirLineaBase(array $detalles): string
     {
-        $pv2           = str_pad($detalles['puntoDeVenta'] ?? '', 4, "0", STR_PAD_LEFT);
+        $pv2           = str_pad($detalles['puntoDeVenta'] ?? '0487', 4, "0", STR_PAD_LEFT);
         $importe       = str_pad(number_format(($detalles['total'] ?? 0) / 100, 2, '', ''), 12, "0", STR_PAD_LEFT);
         $dia2          = $detalles['dia'] ?? '';
         $mes2          = $detalles['mes'] ?? '';
@@ -287,13 +354,6 @@ class Informes extends Clover
             . "{$tipoTarjeta}{$nombreTarjeta}{$terminal}"
             . "{$lote}{$cuotas}{$contadorStr}";
     }
-
-
-
-
-
-
-
 
     private function validarCampos(array $detalles): array
     {
@@ -434,30 +494,40 @@ class Informes extends Clover
 
     private function agregarAlResumenTarjetas(array $detalles, array &$resumenTarjetas): void
     {
-        $sucursal   = $detalles['sucursal'] ?? '';
-        $fecha      = ($detalles['dia'] ?? '').($detalles['mes'] ?? '').($detalles['año'] ?? '');
+        $sucursal   = str_pad($detalles['sucursal'] ?? '', 2, "0", STR_PAD_LEFT);
+        $fecha      = ($detalles['año'] ?? '').($detalles['mes'] ?? '').($detalles['dia'] ?? '');
         $terminal   = str_pad($detalles['terminal'] ?? '', 10, "0", STR_PAD_LEFT);
         $tipo       = $detalles['tipoTarjeta'] ?? 'C';
-        $lote       = str_pad($detalles['lote'] ?? '', 3, "0", STR_PAD_LEFT) ?? '';
+        $lote       = $detalles['lote'];
         $cuotas     = isset($detalles['cuotas']) ? str_pad($detalles['cuotas'], 3, "0", STR_PAD_LEFT) : '001';
 
-        // 1) Normalizar nombre de tarjeta (trim + upper)
+        // Normaliza la entidad
         $entidad = strtoupper(trim($detalles['nombreTarjeta'] ?? ''));
-
-       
-
-        // 3) Usar MID si está disponible para la regla especial dentro de armaKey()
         $comercio = $detalles['mid'] ?? $sucursal;
 
-        // 4) Llamar armaKey con la entidad normalizada
+        // 🔹 Clave principal
         $keyTarjeta = self::armaKey($entidad, $tipo, $cuotas, $lote, $comercio);
-
         $groupKey = "{$sucursal}{$fecha}{$terminal}{$tipo}{$keyTarjeta}{$lote}";
         if (!isset($resumenTarjetas[$groupKey])) {
             $resumenTarjetas[$groupKey] = 0;
         }
         $resumenTarjetas[$groupKey] += (int)($detalles['total'] ?? 0);
+
+        // 🔹 Presentación CASHBACK (mismo ancho, tipo '$')
+        if (!empty($detalles['cashback']) && (int)$detalles['cashback'] > 0) {
+            $cashback = (int)$detalles['cashback'];
+            $tipoCash = '$';
+            $keyCash = $this->armaKeyCash($entidad, (int)$detalles['lote']);
+
+            // Mismo formato y longitud exacta
+            $groupKeyCash = "{$sucursal}{$fecha}{$terminal}{$tipoCash}{$keyCash}";
+            if (!isset($resumenTarjetas[$groupKeyCash])) {
+                $resumenTarjetas[$groupKeyCash] = 0;
+            }
+            $resumenTarjetas[$groupKeyCash] += $cashback;
+        }
     }
+
 
     private function lineaResumenDefinitiva(array $orden, array $detalles): void
     {
@@ -501,7 +571,18 @@ class Informes extends Clover
         array $resumenTarjetas,
         string $fechaArchivo
     ): void {
+        // === Ruta base del proyecto === //
         $rootDir = dirname(__DIR__);
+
+        // 🔹 Agregamos subcarpeta según la sucursal (si existe)
+        $sucursal = $this->sucursal ?? 'GENERICA';
+        $rootDir .= "/SUCURSALES/{$sucursal}";
+
+        // 🔹 Crear la carpeta si no existe
+        if (!is_dir($rootDir)) {
+            mkdir($rootDir, 0777, true);
+        }
+
         $dt = new \DateTime($fechaArchivo);
         $ddmm = $dt->format('dm');          // Formato día-mes, usado en nombres de archivo
         $diaSemana = (int)$dt->format('N'); // 1 (lunes) - 7 (domingo)
@@ -530,9 +611,14 @@ class Informes extends Clover
         if (!empty($erroresLeves))  file_put_contents($rootDir . $archivos['errores_leves'], implode(PHP_EOL, $erroresLeves));
         if (!empty($resumenTarjetas)) {
             $contenidoResumen = [];
-            foreach ($resumenTarjetas as $k => $v) $contenidoResumen[] = "{$k}{$v}";
+            foreach ($resumenTarjetas as $k => $v) {
+                // Formatear importe igual que en construirLineaBase: 12 dígitos, 2 decimales, ceros a la izquierda
+                $importeFormateado = str_pad(number_format($v / 100, 2, '', ''), 12, "0", STR_PAD_LEFT);
+                $contenidoResumen[] = "{$k}{$importeFormateado}";
+            }
             file_put_contents($rootDir . $archivos['resumen_tarjetas'], implode(PHP_EOL, $contenidoResumen));
         }
     }
+
 
 }

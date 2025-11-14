@@ -11,6 +11,7 @@ class Clover
     protected string $token;              // Token de Clover
     protected string $mid;                // Merchant ID
     protected string $baseUrl;            // URL base de Clover API
+    protected string $sucursal;
     // Array donde guardamos los PV cargados desde la BD
     public array $puntosDeVenta = [];
 
@@ -44,22 +45,6 @@ class Clover
             if ($line && $line[0] !== '#') { // Ignora comentarios y líneas vacías
                 putenv(trim($line));
             }
-        }
-
-        // === Leer credenciales desde variables de entorno === //
-        $this->token   = trim(getenv('CLOVER_TOKEN'));
-        $this->mid     = trim(getenv('CLOVER_MID'));
-        $this->baseUrl = trim(getenv('CLOVER_BASE_URL') ?: 'https://api.la.clover.com/v3/merchants');
-
-        // === Validar credenciales === //
-        if (empty($this->token)) {
-            throw new \RuntimeException("CLOVER_TOKEN no definido en .env");
-        }
-        if (empty($this->mid)) {
-            throw new \RuntimeException("CLOVER_MID no definido en .env");
-        }
-        if (empty($this->baseUrl)) {
-            throw new \RuntimeException("CLOVER_BASE_URL no definido en .env");
         }
     }
 
@@ -188,7 +173,7 @@ class Clover
                 $data = json_decode($response->getBody()->getContents(), true);
                 $ordenes = $data['elements'] ?? [];
                 self::logMessage("Órdenes obtenidas en página {$pagina}: " . count($ordenes));
-                var_dump($data);
+                // var_dump($data);
                 foreach ($ordenes as $orden) {
 
                     if (
@@ -290,7 +275,7 @@ class Clover
 
                 $extra = !empty($pago['cardTransaction']['extra']) ? $pago['cardTransaction']['extra'] : [];
 
-                // === Extraer datos del note ===
+                //Extraer datos del note
                 $infoQR = [];
                 if (!empty($pago['note'])) {
                     $partes = explode(';', $pago['note']);
@@ -311,15 +296,15 @@ class Clover
                     $infoQR['Terminal']  = $infoQR['Terminal']  ?? ($extra['terminalId'] ?? '');
                 }
 
-                // === Lote desde note (si falta) ===
-                $lote = !empty($infoQR['Lote']) ? str_pad($infoQR['Lote'], 4, "0", STR_PAD_LEFT) : null;
+                //Lote desde note (si falta)
+                $lote = !empty($infoQR['Lote']) ? str_pad($infoQR['Lote'], 3, "0", STR_PAD_LEFT) : null;
                 if (empty($lote) && !empty($pago['note'])) {
                     if (preg_match('/Lote:\s*0*([0-9]+)/iu', $pago['note'], $m)) {
-                        $lote = str_pad($m[1], 4, "0", STR_PAD_LEFT);
+                        $lote = str_pad($m[1], 3, "0", STR_PAD_LEFT);
                     }
                 }
                 if (empty($lote)) {
-                    $lote = "0000";
+                    $lote = "000";
                 }
 
                 // Cuotas
@@ -342,35 +327,65 @@ class Clover
                 if (!empty($medio)) {
                     $medioNorm = strtoupper(preg_replace('/[0-9]/', '', $medio));
                     $medioNorm = trim($medioNorm);
-                    if ($medioNorm === 'TRANSFERENCIA') {
-                        $nombreTarjeta = 'PCT QR MERC';
-                    } elseif (str_contains($medioNorm, 'MASTERCARD') && str_contains($medioNorm, 'DEBIT')) {
+
+                    // --- Prioridad: chequeamos datos reales del pago ---
+                    $cardType       = strtoupper($extra['cardType'] ?? '');
+                    $cardTypeLabel  = strtoupper($extra['cardTypeLabel'] ?? '');
+
+                    // === Casos especiales según combinación o aparición en note ===
+                    if (
+                        ($cardType === 'MASTERCARD' && (
+                            str_contains($cardTypeLabel, 'DEBIT') ||
+                            str_contains($cardTypeLabel, 'MC DEBIT') ||
+                            str_contains($cardTypeLabel, 'MASTERCARD DEBIT')
+                        )) ||
+                        str_contains($medioNorm, 'MC DEBIT') ||
+                        str_contains($medioNorm, 'MASTERCARD DEBIT')
+                    ) {
                         $nombreTarjeta = 'MC DEBIT';
-                        $tipoTarjeta = 'D';
-                    } elseif (str_contains($medioNorm, 'VISA') && str_contains($medioNorm, 'DEBIT')) {
+                        $tipoTarjeta   = 'D';
+                    }
+                    elseif (
+                        ($cardType === 'VISA' && str_contains($cardTypeLabel, 'DEBIT')) ||
+                        str_contains($medioNorm, 'VISA DEBIT')
+                    ) {
                         $nombreTarjeta = 'VISA';
-                        $tipoTarjeta = 'D';
-                    } elseif (str_contains($medioNorm, 'BNA PM NATIVA')) {
-                        $nombreTarjeta = 'NATIVA MC';
-                        $tipoTarjeta = 'C';
-                    } elseif (str_contains($medioNorm, 'MASTERCARD')) {
+                        $tipoTarjeta   = 'D';
+                    }
+                    // === Casos normales ===
+                    elseif ($cardType === 'MASTERCARD') {
                         $nombreTarjeta = 'MASTERCARD';
-                        $tipoTarjeta = 'C';
-                    } elseif (str_contains($medioNorm, 'VISA')) {
+                        $tipoTarjeta   = 'C';
+                    }
+                    elseif ($cardType === 'VISA') {
                         $nombreTarjeta = 'VISA';
-                        $tipoTarjeta = 'C';
-                    } elseif (str_contains($medioNorm, 'MAESTRO')) {
+                        $tipoTarjeta   = 'C';
+                    }
+                    // === Otros medios / genéricos ===
+                    elseif (str_contains($medioNorm, 'MAESTRO')) {
                         $nombreTarjeta = 'MAESTRO';
-                        $tipoTarjeta = 'D';
-                    } else {
+                        $tipoTarjeta   = 'D';
+                    }
+                    elseif ($medioNorm === 'TRANSFERENCIA') {
+                        $nombreTarjeta = 'PCT QR MERC';
+                    }
+                    elseif (str_contains($medioNorm, 'BNA PM NATIVA')) {
+                        $nombreTarjeta = 'NATIVA MC';
+                        $tipoTarjeta   = 'C';
+                    }
+                    else {
                         $nombreTarjeta = $medioNorm;
                     }
 
+                    // === Formato fijo de salida (20 caracteres, rellenado con espacios) ===
                     $nombreTarjeta = str_pad(substr($nombreTarjeta, 0, 20), 20, " ", STR_PAD_RIGHT);
                 }
 
+
+
+
                 if (empty($terminal)) $terminal = $pvInfo['terminal'] ?? "0000000001";
-                if (empty($lote)) $lote = "0000";
+                if (empty($lote)) $lote = "000";
                 if ($cuotas === null || $cuotas === 0) $cuotas = 1;
             }
 
